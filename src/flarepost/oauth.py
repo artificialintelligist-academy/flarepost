@@ -1,0 +1,114 @@
+"""OAuth for the HTTP server: Flarepost is a resource server that checks Keycloak's signed tokens."""
+
+import logging
+import os
+import time
+from dataclasses import dataclass
+
+import httpx2
+import jwt
+from mcp.server.auth.provider import AccessToken
+from mcp.server.auth.settings import AuthSettings
+from pydantic import AnyHttpUrl
+
+logger = logging.getLogger(__name__)
+
+ISSUER_ENV = "FLAREPOST_OAUTH_ISSUER"
+RESOURCE_ENV = "FLAREPOST_OAUTH_RESOURCE"
+JWKS_URL_ENV = "FLAREPOST_OAUTH_JWKS_URL"
+SETTINGS = (ISSUER_ENV, RESOURCE_ENV, JWKS_URL_ENV)
+TIMEOUT = httpx2.Timeout(10, connect=5)
+# Keycloak signs with RS256. The algorithm is fixed here and never read from
+# the token, or a forged token could ask for "none" or HS256.
+ALGORITHMS = ["RS256"]
+# An unknown kid may mean Keycloak rotated its keys, so they are downloaded
+# again, but at most once a minute: made-up kids must not flood Keycloak.
+REFRESH_AFTER = 60
+
+
+@dataclass(frozen=True)
+class OAuthConfig:
+    issuer: str
+    resource: str
+    jwks_url: str
+
+
+def oauth_config() -> OAuthConfig | None:
+    """Read the OAuth settings from the environment: all of them, or none."""
+    values = {name: os.environ.get(name, "") for name in SETTINGS}
+    if not any(values.values()):
+        return None
+    missing = [name for name, value in values.items() if not value]
+    if missing:
+        raise RuntimeError("OAuth needs every setting. Missing: " + ", ".join(missing))
+    return OAuthConfig(issuer=values[ISSUER_ENV], resource=values[RESOURCE_ENV], jwks_url=values[JWKS_URL_ENV])
+
+
+def auth_settings(config: OAuthConfig) -> AuthSettings:
+    """What the SDK publishes as Protected Resource Metadata, and the audience it enforces."""
+    return AuthSettings(
+        issuer_url=AnyHttpUrl(config.issuer),
+        resource_server_url=AnyHttpUrl(config.resource),
+        validate_token_resource=True,
+    )
+
+
+class JwtVerifier:
+    """Check each token's signature with Keycloak's public keys (JWKS), then its issuer, audience and expiry.
+
+    The SDK checks the audience and the expiry again: if one of the two
+    checks is ever misconfigured, the other one still holds.
+    """
+
+    def __init__(self, config: OAuthConfig, transport: httpx2.AsyncBaseTransport | None = None):
+        self.config = config
+        self.transport = transport
+        self.keys: jwt.PyJWKSet | None = None
+        self.fetched_at = float("-inf")
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        try:
+            key = await self._signing_key(jwt.get_unverified_header(token).get("kid"))
+            claims = jwt.decode(
+                token,
+                key.key,
+                algorithms=ALGORITHMS,
+                issuer=self.config.issuer,
+                audience=self.config.resource,
+                options={"require": ["exp", "iss", "aud", "sub"]},
+            )
+        except (jwt.PyJWTError, httpx2.HTTPError, ValueError) as error:
+            # Never the token in the log, only why it was refused.
+            logger.warning("Refused a token: %s", type(error).__name__)
+            return None
+        return AccessToken(
+            token=token,
+            client_id=claims.get("azp") or claims.get("client_id") or "",
+            scopes=claims.get("scope", "").split(),
+            expires_at=int(claims["exp"]),
+            resource=self.config.resource,
+            subject=claims["sub"],
+            claims=claims,
+        )
+
+    async def _signing_key(self, kid: str | None) -> jwt.PyJWK:
+        key = self._find(kid)
+        if key is None and time.monotonic() - self.fetched_at >= REFRESH_AFTER:
+            self.keys = await self._fetch()
+            self.fetched_at = time.monotonic()
+            key = self._find(kid)
+        if key is None:
+            raise jwt.InvalidKeyError(f"No signing key with kid {kid!r}")
+        return key
+
+    def _find(self, kid: str | None) -> jwt.PyJWK | None:
+        """A signing key with this kid. Keycloak also publishes an encryption key, which never verifies."""
+        if self.keys is None:
+            return None
+        return next((key for key in self.keys.keys if key.key_id == kid and key.public_key_use in ("sig", None)), None)
+
+    async def _fetch(self) -> jwt.PyJWKSet:
+        async with httpx2.AsyncClient(timeout=TIMEOUT, transport=self.transport) as http:
+            response = await http.get(self.config.jwks_url)
+            response.raise_for_status()
+        return jwt.PyJWKSet.from_dict(response.json())

@@ -7,10 +7,9 @@
     {
       "clientId": "flarepost",
       "name": "Flarepost MCP server",
-      "description": "The resource server. It never logs in; it only asks Keycloak whether a token is valid.",
+      "description": "The resource server. It never logs in; it is here so Keycloak knows its resource URL.",
       "enabled": true,
       "publicClient": false,
-      "secret": "${FLAREPOST_OAUTH_CLIENT_SECRET}",
       "standardFlowEnabled": false,
       "implicitFlowEnabled": false,
       "directAccessGrantsEnabled": false,

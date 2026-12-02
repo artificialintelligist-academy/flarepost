@@ -6,12 +6,14 @@ import os
 from contextlib import asynccontextmanager
 
 import anyio
+import httpx2
 import uvicorn
 from mcp.server import CacheHint, MCPServer
 from mcp.server.mcpserver import RequestStateSecurity
 
 from flarepost import completions
 from flarepost.events import RedisSubscriptionBus
+from flarepost.oauth import JwtVerifier, OAuthConfig, auth_settings, oauth_config
 from flarepost.prompts import postmortem
 from flarepost.resources import incidents as incident_resources
 from flarepost.resources import runbooks
@@ -44,7 +46,15 @@ def subscription_bus() -> RedisSubscriptionBus | None:
     return RedisSubscriptionBus(url) if url else None
 
 
+def oauth_options(config: OAuthConfig | None, transport: httpx2.AsyncBaseTransport | None = None) -> dict:
+    """With OAuth settings, the SDK requires a token on every HTTP request and publishes its metadata."""
+    if config is None:
+        return {}
+    return {"auth": auth_settings(config), "token_verifier": JwtVerifier(config, transport)}
+
+
 BUS = subscription_bus()
+OAUTH = oauth_config()
 
 
 @asynccontextmanager
@@ -73,6 +83,7 @@ mcp = MCPServer(
     request_state_security=request_state_security(),
     subscriptions=BUS,
     lifespan=lifespan,
+    **oauth_options(OAUTH),
 )
 
 incident_tools.register(mcp)
@@ -114,10 +125,14 @@ class RequireToken:
 def http_app():
     """The Streamable HTTP app. With several workers, uvicorn builds one in each process.
 
-    With FLAREPOST_TOKEN set, every request must carry it; without it, the app is open.
+    With OAuth, the SDK checks every token Keycloak signed. Without it, the
+    shared FLAREPOST_TOKEN of a local server, or nothing. Never both: a server
+    that accepted a shared secret next to OAuth would have a back door.
     """
-    app = mcp.streamable_http_app()
     token = os.environ.get(TOKEN_ENV)
+    if token and OAUTH is not None:
+        raise RuntimeError(f"Use OAuth or {TOKEN_ENV}, not both. Unset {TOKEN_ENV} to use OAuth.")
+    app = mcp.streamable_http_app()
     return RequireToken(app, token) if token else app
 
 
