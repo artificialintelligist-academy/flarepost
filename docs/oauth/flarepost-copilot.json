@@ -1,0 +1,9 @@
+{
+  "client_id": "https://artificialintelligist-academy.github.io/flarepost/oauth/flarepost-copilot.json",
+  "client_name": "Flarepost copilot",
+  "client_uri": "https://github.com/artificialintelligist-academy/flarepost",
+  "redirect_uris": ["http://127.0.0.1:33418/callback"],
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "token_endpoint_auth_method": "none"
+}
