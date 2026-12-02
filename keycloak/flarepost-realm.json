@@ -1,0 +1,92 @@
+{
+  "realm": "flarepost",
+  "enabled": true,
+  "registrationAllowed": false,
+  "accessTokenLifespan": 300,
+  "clients": [
+    {
+      "clientId": "flarepost",
+      "name": "Flarepost MCP server",
+      "description": "The resource server. It never logs in; it only asks Keycloak whether a token is valid.",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "${FLAREPOST_OAUTH_CLIENT_SECRET}",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "attributes": {
+        "resource_url": "http://127.0.0.1:8000/mcp"
+      }
+    }
+  ],
+  "clientProfiles": {
+    "profiles": [
+      {
+        "name": "cimd-profile",
+        "description": "Clients that identify themselves with a Client ID Metadata Document.",
+        "executors": [
+          {
+            "executor": "client-id-metadata-document",
+            "configuration": {
+              "cimd-allow-http-scheme": false,
+              "cimd-allow-permitted-domains": [
+                "artificialintelligist-academy.github.io",
+                "claude.ai",
+                "127.0.0.1",
+                "localhost"
+              ],
+              "cimd-restrict-same-domain": false,
+              "cimd-required-properties": [],
+              "cimd-resource-indicator-allow-list": [
+                "http://127.0.0.1:8000/mcp"
+              ],
+              "only-allow-confidential-client": false,
+              "accept-public-client-with-confidential-client-only-grant": false
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "clientPolicies": {
+    "policies": [
+      {
+        "name": "cimd-policy",
+        "description": "Accept Client ID Metadata Documents only from the copilot's site and from Claude.",
+        "enabled": true,
+        "conditions": [
+          {
+            "condition": "client-id-uri",
+            "configuration": {
+              "is-negative-logic": false,
+              "client-id-uri-scheme": ["https"],
+              "client-id-uri-allow-permitted-domains": [
+                "artificialintelligist-academy.github.io",
+                "claude.ai"
+              ]
+            }
+          }
+        ],
+        "profiles": ["cimd-profile"]
+      }
+    ]
+  },
+  "users": [
+    {
+      "username": "oncall",
+      "enabled": true,
+      "email": "oncall@example.com",
+      "emailVerified": true,
+      "firstName": "On",
+      "lastName": "Call",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${FLAREPOST_ONCALL_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    }
+  ]
+}

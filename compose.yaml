@@ -1,4 +1,4 @@
-# Flarepost and Redis, as we ran them in video 40, described in one file.
+# Flarepost, Redis and Keycloak, described in one file.
 name: flarepost
 
 services:
@@ -33,6 +33,30 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+
+  keycloak:
+    # The authorization server. CIMD and resource indicators are experimental
+    # in Keycloak, so the version is pinned.
+    image: quay.io/keycloak/keycloak:26.8.2
+    command:
+      - start-dev
+      - --import-realm
+      - --features=cimd,resource-indicators
+      # Browsers and hosts use this URL, and it is the issuer in every token.
+      - --hostname=http://127.0.0.1:8080
+      # Containers reach Keycloak as keycloak:8080 for back-channel calls.
+      - --hostname-backchannel-dynamic=true
+    # Secrets come from .env; the realm file reads the last two as placeholders.
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
+      FLAREPOST_OAUTH_CLIENT_SECRET: ${FLAREPOST_OAUTH_CLIENT_SECRET}
+      FLAREPOST_ONCALL_PASSWORD: ${FLAREPOST_ONCALL_PASSWORD}
+    # No volume: every new container imports the realm from the repository again.
+    volumes:
+      - ./keycloak:/opt/keycloak/data/import:ro
+    ports:
+      - "127.0.0.1:8080:8080"
 
 volumes:
   data:
