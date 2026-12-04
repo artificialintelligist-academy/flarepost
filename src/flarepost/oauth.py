@@ -17,6 +17,10 @@ ISSUER_ENV = "FLAREPOST_OAUTH_ISSUER"
 RESOURCE_ENV = "FLAREPOST_OAUTH_RESOURCE"
 JWKS_URL_ENV = "FLAREPOST_OAUTH_JWKS_URL"
 SETTINGS = (ISSUER_ENV, RESOURCE_ENV, JWKS_URL_ENV)
+# Flarepost's own scopes are part of its contract, not deployment settings.
+# Every token needs the base scope; the SDK publishes it as scopes_supported,
+# so clients ask for exactly this instead of guessing.
+REQUIRED_SCOPES = ["incidents:read"]
 TIMEOUT = httpx2.Timeout(10, connect=5)
 # Keycloak signs with RS256. The algorithm is fixed here and never read from
 # the token, or a forged token could ask for "none" or HS256.
@@ -45,10 +49,11 @@ def oauth_config() -> OAuthConfig | None:
 
 
 def auth_settings(config: OAuthConfig) -> AuthSettings:
-    """What the SDK publishes as Protected Resource Metadata, and the audience it enforces."""
+    """What the SDK publishes as Protected Resource Metadata, and what it enforces on every token."""
     return AuthSettings(
         issuer_url=AnyHttpUrl(config.issuer),
         resource_server_url=AnyHttpUrl(config.resource),
+        required_scopes=REQUIRED_SCOPES,
         validate_token_resource=True,
     )
 

@@ -1,4 +1,4 @@
-"""With OAuth, Flarepost trusts a token only if Keycloak signed it, for this server, and it has not expired."""
+"""With OAuth, Flarepost trusts a token only if Keycloak signed it, for this server, with its scope, and unexpired."""
 
 import json
 import time
@@ -40,7 +40,7 @@ def claims(**overrides) -> dict:
         "aud": CONFIG.resource,
         "azp": COPILOT,
         "sub": "oncall-id",
-        "scope": "profile email",
+        "scope": "incidents:read offline_access",
         "iat": now,
         "exp": now + 300,
         **overrides,
@@ -83,7 +83,7 @@ async def test_a_token_keycloak_signed_for_flarepost_is_accepted():
     assert token.resource == CONFIG.resource
     assert token.client_id == COPILOT
     assert token.subject == "oncall-id"
-    assert token.scopes == ["profile", "email"]
+    assert token.scopes == ["incidents:read", "offline_access"]
 
 
 async def test_a_token_signed_with_another_key_is_refused():
@@ -149,18 +149,32 @@ async def test_without_a_token_the_answer_points_to_the_metadata():
     )
 
 
-async def test_the_metadata_names_flarepost_and_its_authorization_server():
+async def test_the_metadata_names_flarepost_its_authorization_server_and_its_scope():
     response = await call(None, "GET", "/.well-known/oauth-protected-resource/mcp")
 
     assert response.status_code == 200
     assert response.json()["resource"] == CONFIG.resource
     assert response.json()["authorization_servers"] == [CONFIG.issuer]
+    assert response.json()["scopes_supported"] == ["incidents:read"]
 
 
 async def test_the_server_refuses_a_token_for_another_server():
     response = await call(sign(claims(aud="http://127.0.0.1:9000/mcp")))
 
     assert response.status_code == 401
+
+
+async def test_a_valid_token_without_the_base_scope_is_forbidden():
+    response = await call(sign(claims(scope="offline_access")))
+
+    assert response.status_code == 403
+    assert "insufficient_scope" in response.headers["www-authenticate"]
+
+
+async def test_a_token_with_the_base_scope_gets_past_authorization():
+    response = await call(sign(claims()))
+
+    assert response.status_code not in (401, 403)
 
 
 def test_oauth_and_the_shared_token_never_run_together(monkeypatch):
