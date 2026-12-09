@@ -6,14 +6,14 @@ import os
 from contextlib import asynccontextmanager
 
 import anyio
-import httpx2
 import uvicorn
 from mcp.server import CacheHint, MCPServer
 from mcp.server.mcpserver import RequestStateSecurity
 
 from flarepost import completions
+from flarepost.authz import RequireToolScopes
 from flarepost.events import RedisSubscriptionBus
-from flarepost.oauth import JwtVerifier, OAuthConfig, auth_settings, oauth_config
+from flarepost.oauth import JwtVerifier, auth_settings, oauth_config
 from flarepost.prompts import postmortem
 from flarepost.resources import incidents as incident_resources
 from flarepost.resources import runbooks
@@ -24,6 +24,8 @@ REQUEST_STATE_KEY_ENV = "FLAREPOST_REQUEST_STATE_KEY"
 REDIS_URL_ENV = "FLAREPOST_REDIS_URL"
 TOKEN_ENV = "FLAREPOST_TOKEN"
 UNAUTHORIZED = b'{"error": "This server needs an Authorization: Bearer <token> header."}'
+# Each module lists its tools with their hints and the scope a token needs to call them.
+TOOL_MODULES = (incident_tools, timeline, notify)
 
 
 def request_state_security() -> RequestStateSecurity | None:
@@ -46,15 +48,21 @@ def subscription_bus() -> RedisSubscriptionBus | None:
     return RedisSubscriptionBus(url) if url else None
 
 
-def oauth_options(config: OAuthConfig | None, transport: httpx2.AsyncBaseTransport | None = None) -> dict:
+def oauth_options(verifier: JwtVerifier | None) -> dict:
     """With OAuth settings, the SDK requires a token on every HTTP request and publishes its metadata."""
-    if config is None:
+    if verifier is None:
         return {}
-    return {"auth": auth_settings(config), "token_verifier": JwtVerifier(config, transport)}
+    return {"auth": auth_settings(verifier.config), "token_verifier": verifier}
+
+
+def with_tool_scopes(app, verifier: JwtVerifier | None):
+    """With OAuth, every tools/call also needs the scope of its tool. The same verifier checks both."""
+    return app if verifier is None else RequireToolScopes(app, verifier, TOOL_SCOPES)
 
 
 BUS = subscription_bus()
 OAUTH = oauth_config()
+VERIFIER = JwtVerifier(OAUTH) if OAUTH is not None else None
 
 
 @asynccontextmanager
@@ -73,8 +81,10 @@ mcp = MCPServer(
     "Flarepost",
     cache_hints={
         # These lists only change when we deploy and are the same for every
-        # user, so clients may reuse them for five minutes. resources/read is
-        # left uncached on purpose: incidents change all the time.
+        # user, so clients may reuse them for five minutes. Every user sees
+        # every tool: a token without a tool's scope gets a 403 when it calls
+        # it, which is how the client learns to ask for that scope.
+        # resources/read is left uncached on purpose: incidents change all the time.
         "tools/list": CacheHint(ttl_ms=300_000, scope="public"),
         "resources/list": CacheHint(ttl_ms=300_000, scope="public"),
         "resources/templates/list": CacheHint(ttl_ms=300_000, scope="public"),
@@ -83,16 +93,17 @@ mcp = MCPServer(
     request_state_security=request_state_security(),
     subscriptions=BUS,
     lifespan=lifespan,
-    **oauth_options(OAUTH),
+    **oauth_options(VERIFIER),
 )
 
-incident_tools.register(mcp)
-timeline.register(mcp)
-notify.register(mcp)
+for module in TOOL_MODULES:
+    module.register(mcp)
 runbooks.register(mcp)
 incident_resources.register(mcp)
 postmortem.register(mcp)
 completions.register(mcp)
+
+TOOL_SCOPES = {tool.__name__: scope for module in TOOL_MODULES for tool, _, scope in module.TOOLS}
 
 
 class RequireToken:
@@ -125,15 +136,16 @@ class RequireToken:
 def http_app():
     """The Streamable HTTP app. With several workers, uvicorn builds one in each process.
 
-    With OAuth, the SDK checks every token Keycloak signed. Without it, the
-    shared FLAREPOST_TOKEN of a local server, or nothing. Never both: a server
-    that accepted a shared secret next to OAuth would have a back door.
+    With OAuth, the SDK checks every token Keycloak signed and each tool call
+    needs its tool's scope. Without it, the shared FLAREPOST_TOKEN of a local
+    server, which allows every tool, or nothing. Never both: a server that
+    accepted a shared secret next to OAuth would have a back door.
     """
     token = os.environ.get(TOKEN_ENV)
-    if token and OAUTH is not None:
+    if token and VERIFIER is not None:
         raise RuntimeError(f"Use OAuth or {TOKEN_ENV}, not both. Unset {TOKEN_ENV} to use OAuth.")
     app = mcp.streamable_http_app()
-    return RequireToken(app, token) if token else app
+    return RequireToken(app, token) if token else with_tool_scopes(app, VERIFIER)
 
 
 def main() -> None:
