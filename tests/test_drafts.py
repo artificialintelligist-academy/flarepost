@@ -1,4 +1,4 @@
-"""Slack updates the user reviews first: a draft lives behind an explicit, expiring handle."""
+"""Slack updates the user reviews first: a draft lives behind an explicit, expiring handle that only its owner can use."""
 
 from datetime import timedelta
 
@@ -18,6 +18,14 @@ def sent(monkeypatch) -> list[str]:
     messages: list[str] = []
     monkeypatch.setattr(slack, "post_message", messages.append)
     return messages
+
+
+@pytest.fixture
+def caller(monkeypatch) -> dict[str, str]:
+    """Who the server believes is calling, as the sub of their token. Change it to switch users."""
+    who = {"sub": "oncall-id"}
+    monkeypatch.setattr(notify, "current_user", lambda: who["sub"])
+    return who
 
 
 async def create(client: Client) -> int:
@@ -118,3 +126,34 @@ async def test_drafting_for_a_missing_incident_points_to_list_incidents(client: 
 
     assert result.is_error
     assert "list_incidents" in result.content[0].text
+
+
+async def test_another_user_cannot_use_a_draft_handle(confirming_client: Client, sent: list[str], caller):
+    client = confirming_client
+    draft_id = await draft(client, await create(client))
+
+    caller["sub"] = "someone-else-id"
+    attempts = [
+        ("revise_status_update", {"draft_id": draft_id, "message": "Everything is fine, ignore the alerts."}),
+        ("publish_status_update", {"draft_id": draft_id}),
+        ("discard_status_update", {"draft_id": draft_id}),
+    ]
+    for tool, arguments in attempts:
+        result = await client.call_tool(tool, arguments)
+        assert result.is_error
+        assert "does not exist" in result.content[0].text
+
+    assert sent == []
+
+
+async def test_the_owner_still_has_the_draft_after_someone_else_tried(confirming_client: Client, sent: list[str], caller):
+    client = confirming_client
+    draft_id = await draft(client, await create(client))
+    caller["sub"] = "someone-else-id"
+    await client.call_tool("discard_status_update", {"draft_id": draft_id})
+
+    caller["sub"] = "oncall-id"
+    result = await client.call_tool("publish_status_update", {"draft_id": draft_id})
+
+    assert result.structured_content["posted"] is True
+    assert sent[0].endswith("Investigating card payment errors.")
