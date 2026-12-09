@@ -48,10 +48,30 @@
         "display.on.consent.screen": "true",
         "consent.screen.text": "Read your Flarepost incidents"
       }
+    },
+    {
+      "name": "incidents:write",
+      "description": "Open, update and resolve incidents, and add notes to their timelines.",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "true",
+        "consent.screen.text": "Open, update and resolve your Flarepost incidents"
+      }
+    },
+    {
+      "name": "slack:post",
+      "description": "Post incident updates to the team's Slack channel, and prepare drafts of them.",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "true",
+        "consent.screen.text": "Post incident updates to Slack for you"
+      }
     }
   ],
   "defaultDefaultClientScopes": ["basic"],
-  "defaultOptionalClientScopes": ["incidents:read", "offline_access"],
+  "defaultOptionalClientScopes": ["incidents:read", "incidents:write", "slack:post", "offline_access"],
   "clients": [
     {
       "clientId": "flarepost",

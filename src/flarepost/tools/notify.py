@@ -6,6 +6,7 @@ from typing import Annotated
 
 import anyio
 from mcp.server import MCPServer
+from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.mcpserver import AcceptedElicitation, CancelledElicitation, Context, Elicit, ElicitationResult, Resolve
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
@@ -17,6 +18,7 @@ from flarepost.errors import incident_not_found
 from flarepost.integrations import slack
 from flarepost.resources.incidents import notify_timeline_changed
 from flarepost.schemas import DraftId, IncidentId, SlackText
+from flarepost.scopes import SLACK_POST
 from flarepost.tools.incidents import ADDS, CHANGES, ELICITATION, NO_ANSWER
 
 DRAFT_TTL = timedelta(hours=1)
@@ -42,6 +44,16 @@ class Publication(BaseModel):
     """What the user is asked before a message leaves for Slack."""
 
     confirm: bool = Field(description="Post this message to Slack?")
+
+
+def current_user() -> str | None:
+    """Who is calling: the sub of their OAuth token, or None over stdio or with the shared token.
+
+    A draft_id is a handle, not a password. Knowing it must not be enough to
+    use someone else's draft, so every draft is tied to the user who started it.
+    """
+    token = get_access_token()
+    return token.subject if token is not None else None
 
 
 def ask_before_posting(ctx: Context, incident: Incident, message: str) -> Elicit[Publication]:
@@ -149,25 +161,27 @@ def draft_status_update(incident_id: IncidentId, message: SlackText) -> StatusUp
 
     Nothing is posted yet. Show the user the draft and pass its draft_id to
     revise_status_update, publish_status_update or discard_status_update.
-    A draft expires one hour after its last change.
+    A draft expires one hour after its last change, and only the user who
+    started it can use it.
     """
     with closing(storage.connect()) as conn:
         if storage.get_incident(conn, incident_id) is None:
             raise incident_not_found(incident_id)
-        return storage.create_draft(conn, incident_id, message, _expiry())
+        return storage.create_draft(conn, incident_id, message, _expiry(), current_user())
 
 
 def revise_status_update(draft_id: DraftId, message: SlackText) -> StatusUpdateDraft:
     """Replace the text of a draft. Each change gives it another hour before it expires."""
+    user = current_user()
     with closing(storage.connect()) as conn:
-        _live_draft(conn, draft_id)
-        return storage.revise_draft(conn, draft_id, message, _expiry())
+        _live_draft(conn, draft_id, user)
+        return storage.revise_draft(conn, draft_id, user, message, _expiry())
 
 
 async def ask_to_publish(draft_id: str, ctx: Context) -> Publication | Elicit[Publication]:
     """Resolver for publish_status_update. With MRTR it runs again on the retry, so it only reads."""
     with closing(storage.connect()) as conn:
-        draft = _check_draft(draft_id, storage.get_draft(conn, draft_id))
+        draft = _check_draft(draft_id, storage.get_draft(conn, draft_id, current_user()))
         incident = storage.get_incident(conn, draft.incident_id)
     return ask_before_posting(ctx, incident, draft.message)
 
@@ -183,8 +197,9 @@ async def publish_status_update(
     the timeline and the draft is used up: its draft_id stops working. If they
     do not, nothing is posted, the draft is kept and reason says why.
     """
+    user = current_user()
     with closing(storage.connect()) as conn:
-        draft = _live_draft(conn, draft_id)
+        draft = _live_draft(conn, draft_id, user)
         if not _confirmed(publication):
             reason = _refusal(
                 publication,
@@ -193,16 +208,17 @@ async def publish_status_update(
             )
             return SlackPost(posted=False, reason=reason)
         _post(storage.get_incident(conn, draft.incident_id), draft.message)
-        entry = storage.finish_draft(conn, draft_id, f"Posted to Slack: {draft.message}")
+        entry = storage.finish_draft(conn, draft_id, user, f"Posted to Slack: {draft.message}")
     await notify_timeline_changed(ctx, draft.incident_id)
     return SlackPost(posted=True, entry=entry)
 
 
 def discard_status_update(draft_id: DraftId) -> StatusUpdateDraft:
     """Throw a draft away without posting it, when the user no longer wants to send it."""
+    user = current_user()
     with closing(storage.connect()) as conn:
-        draft = _live_draft(conn, draft_id)
-        storage.delete_draft(conn, draft_id)
+        draft = _live_draft(conn, draft_id, user)
+        storage.delete_draft(conn, draft_id, user)
     return draft
 
 
@@ -244,16 +260,20 @@ def _expiry() -> datetime:
     return datetime.now(UTC) + DRAFT_TTL
 
 
-def _live_draft(conn, draft_id: str) -> StatusUpdateDraft:
-    """The draft if it can still be used. An expired one is deleted on the way."""
-    draft = storage.get_draft(conn, draft_id)
+def _live_draft(conn, draft_id: str, owner: str | None) -> StatusUpdateDraft:
+    """This user's draft if it can still be used. An expired one is deleted on the way."""
+    draft = storage.get_draft(conn, draft_id, owner)
     if draft is not None and draft.expires_at <= datetime.now(UTC):
-        storage.delete_draft(conn, draft_id)
+        storage.delete_draft(conn, draft_id, owner)
     return _check_draft(draft_id, draft)
 
 
 def _check_draft(draft_id: str, draft: StatusUpdateDraft | None) -> StatusUpdateDraft:
-    """Raise a clear error if the draft is gone or expired. It only reads, so resolvers can use it."""
+    """Raise a clear error if the draft is gone or expired. It only reads, so resolvers can use it.
+
+    Someone else's draft gets the same answer as a missing one, so a handle
+    found in a log or a transcript reveals nothing about it.
+    """
     if draft is None:
         raise ToolError(
             f"Draft {draft_id} does not exist: it was already published or discarded, or the id "
@@ -267,10 +287,18 @@ def _check_draft(draft_id: str, draft: StatusUpdateDraft | None) -> StatusUpdate
     return draft
 
 
+# Each tool with its hints for the host and the scope a token needs to call it.
+# Drafts only exist to end up in Slack, so working on them needs slack:post too.
+TOOLS = [
+    (post_to_slack, POSTS, SLACK_POST),
+    (post_incident_digest, POSTS, SLACK_POST),
+    (draft_status_update, ADDS, SLACK_POST),
+    (revise_status_update, CHANGES, SLACK_POST),
+    (publish_status_update, PUBLISHES, SLACK_POST),
+    (discard_status_update, CHANGES, SLACK_POST),
+]
+
+
 def register(mcp: MCPServer) -> None:
-    mcp.tool(annotations=POSTS)(post_to_slack)
-    mcp.tool(annotations=POSTS)(post_incident_digest)
-    mcp.tool(annotations=ADDS)(draft_status_update)
-    mcp.tool(annotations=CHANGES)(revise_status_update)
-    mcp.tool(annotations=PUBLISHES)(publish_status_update)
-    mcp.tool(annotations=CHANGES)(discard_status_update)
+    for tool, annotations, _ in TOOLS:
+        mcp.tool(annotations=annotations)(tool)

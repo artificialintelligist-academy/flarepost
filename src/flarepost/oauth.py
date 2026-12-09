@@ -4,12 +4,15 @@ import logging
 import os
 import time
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 import httpx2
 import jwt
 from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
 from pydantic import AnyHttpUrl
+
+from flarepost.scopes import INCIDENTS_READ
 
 logger = logging.getLogger(__name__)
 
@@ -19,8 +22,9 @@ JWKS_URL_ENV = "FLAREPOST_OAUTH_JWKS_URL"
 SETTINGS = (ISSUER_ENV, RESOURCE_ENV, JWKS_URL_ENV)
 # Flarepost's own scopes are part of its contract, not deployment settings.
 # Every token needs the base scope; the SDK publishes it as scopes_supported,
-# so clients ask for exactly this instead of guessing.
-REQUIRED_SCOPES = ["incidents:read"]
+# so clients ask for exactly this instead of guessing. Each tool may need one
+# more, which clients ask for when they first call it (see authz.py).
+REQUIRED_SCOPES = [INCIDENTS_READ]
 TIMEOUT = httpx2.Timeout(10, connect=5)
 # Keycloak signs with RS256. The algorithm is fixed here and never read from
 # the token, or a forged token could ask for "none" or HS256.
@@ -56,6 +60,12 @@ def auth_settings(config: OAuthConfig) -> AuthSettings:
         required_scopes=REQUIRED_SCOPES,
         validate_token_resource=True,
     )
+
+
+def resource_metadata_url(config: OAuthConfig) -> str:
+    """Where the metadata is published: the well-known path goes before the resource's own path (RFC 9728)."""
+    url = urlsplit(config.resource)
+    return f"{url.scheme}://{url.netloc}/.well-known/oauth-protected-resource{url.path}"
 
 
 class JwtVerifier:

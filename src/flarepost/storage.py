@@ -38,6 +38,14 @@ CREATE TABLE IF NOT EXISTS drafts (
 );
 """
 
+# Changes to databases that already exist, in order. CREATE TABLE IF NOT EXISTS
+# never touches a table that is already there, so every later change goes here.
+# PRAGMA user_version counts how many of them a database has.
+MIGRATIONS = [
+    # A draft remembers who started it (the token's sub), so nobody else can use its handle.
+    "ALTER TABLE drafts ADD COLUMN owner TEXT",
+]
+
 
 def db_path() -> Path:
     return Path(os.environ.get("FLAREPOST_DB", DEFAULT_DB_PATH))
@@ -49,6 +57,7 @@ def connect() -> sqlite3.Connection:
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    _migrate(conn)
     return conn
 
 
@@ -205,48 +214,53 @@ def get_timeline(conn: sqlite3.Connection, incident_id: int) -> list[TimelineEnt
 
 
 def create_draft(
-    conn: sqlite3.Connection, incident_id: int, message: str, expires_at: datetime
+    conn: sqlite3.Connection, incident_id: int, message: str, expires_at: datetime, owner: str | None
 ) -> StatusUpdateDraft:
-    """Save a draft under a new id that is opaque and impossible to guess (128 random bits)."""
+    """Save a draft under a new id that is opaque and impossible to guess (128 random bits).
+
+    owner is who started it: the sub of their token, or None without OAuth.
+    """
     draft_id = f"drf_{secrets.token_urlsafe(16)}"
     with conn:
         conn.execute(
-            "INSERT INTO drafts (id, incident_id, message, expires_at) VALUES (?, ?, ?, ?)",
-            (draft_id, incident_id, message, expires_at.isoformat()),
+            "INSERT INTO drafts (id, incident_id, message, expires_at, owner) VALUES (?, ?, ?, ?, ?)",
+            (draft_id, incident_id, message, expires_at.isoformat(), owner),
         )
     return StatusUpdateDraft(
         draft_id=draft_id, incident_id=incident_id, message=message, expires_at=expires_at
     )
 
 
-def get_draft(conn: sqlite3.Connection, draft_id: str) -> StatusUpdateDraft | None:
-    row = conn.execute("SELECT * FROM drafts WHERE id = ?", (draft_id,)).fetchone()
+def get_draft(conn: sqlite3.Connection, draft_id: str, owner: str | None) -> StatusUpdateDraft | None:
+    """The draft, only if this owner started it. Someone else's draft looks exactly like a missing one."""
+    # IS compares NULL with NULL too, so drafts made without OAuth still match each other.
+    row = conn.execute("SELECT * FROM drafts WHERE id = ? AND owner IS ?", (draft_id, owner)).fetchone()
     return _to_draft(row) if row else None
 
 
 def revise_draft(
-    conn: sqlite3.Connection, draft_id: str, message: str, expires_at: datetime
+    conn: sqlite3.Connection, draft_id: str, owner: str | None, message: str, expires_at: datetime
 ) -> StatusUpdateDraft | None:
     with conn:
         conn.execute(
-            "UPDATE drafts SET message = ?, expires_at = ? WHERE id = ?",
-            (message, expires_at.isoformat(), draft_id),
+            "UPDATE drafts SET message = ?, expires_at = ? WHERE id = ? AND owner IS ?",
+            (message, expires_at.isoformat(), draft_id, owner),
         )
-    return get_draft(conn, draft_id)
+    return get_draft(conn, draft_id, owner)
 
 
-def delete_draft(conn: sqlite3.Connection, draft_id: str) -> None:
+def delete_draft(conn: sqlite3.Connection, draft_id: str, owner: str | None) -> None:
     with conn:
-        conn.execute("DELETE FROM drafts WHERE id = ?", (draft_id,))
+        conn.execute("DELETE FROM drafts WHERE id = ? AND owner IS ?", (draft_id, owner))
 
 
-def finish_draft(conn: sqlite3.Connection, draft_id: str, note: str) -> TimelineEntry:
+def finish_draft(conn: sqlite3.Connection, draft_id: str, owner: str | None, note: str) -> TimelineEntry:
     """Record a published draft in the timeline and use it up, in a single transaction."""
-    draft = get_draft(conn, draft_id)
+    draft = get_draft(conn, draft_id, owner)
     now = datetime.now(UTC)
     with conn:
         entry_id = _add_entry(conn, draft.incident_id, EntryKind.NOTE, note, now)
-        conn.execute("DELETE FROM drafts WHERE id = ?", (draft_id,))
+        conn.execute("DELETE FROM drafts WHERE id = ? AND owner IS ?", (draft_id, owner))
     return TimelineEntry(
         id=entry_id,
         incident_id=draft.incident_id,
@@ -254,6 +268,28 @@ def finish_draft(conn: sqlite3.Connection, draft_id: str, note: str) -> Timeline
         message=note,
         created_at=now,
     )
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Bring the database up to date with every change in MIGRATIONS it does not have yet.
+
+    BEGIN IMMEDIATE takes the write lock before reading the version, so when
+    several processes start at once only one applies each change; the others
+    wait, see the new version and skip it. SQLite rolls back the changes and
+    the version together if anything fails.
+    """
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= len(MIGRATIONS):
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        done = conn.execute("PRAGMA user_version").fetchone()[0]
+        for statement in MIGRATIONS[done:]:
+            conn.execute(statement)
+        conn.execute(f"PRAGMA user_version = {len(MIGRATIONS)}")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 def _add_entry(
