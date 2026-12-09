@@ -1,0 +1,141 @@
+{
+  "realm": "flarepost",
+  "enabled": true,
+  "registrationAllowed": false,
+  "accessTokenLifespan": 300,
+  "clientScopes": [
+    {
+      "name": "basic",
+      "description": "OpenID Connect scope for add all basic claims to the token",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "false",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "auth_time",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usersessionmodel-note-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.session.note": "AUTH_TIME",
+            "id.token.claim": "true",
+            "introspection.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "auth_time",
+            "jsonType.label": "long"
+          }
+        },
+        {
+          "name": "sub",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-sub-mapper",
+          "consentRequired": false,
+          "config": {
+            "introspection.token.claim": "true",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "incidents:read",
+      "description": "Flarepost's base scope: read incidents, timelines and runbooks.",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "true",
+        "consent.screen.text": "Read your Flarepost incidents"
+      }
+    }
+  ],
+  "defaultDefaultClientScopes": ["basic"],
+  "defaultOptionalClientScopes": ["incidents:read", "offline_access"],
+  "clients": [
+    {
+      "clientId": "flarepost",
+      "name": "Flarepost MCP server",
+      "description": "The resource server. It never logs in; it is here so Keycloak knows its resource URL.",
+      "enabled": true,
+      "publicClient": false,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "attributes": {
+        "resource_url": "http://127.0.0.1:8000/mcp"
+      }
+    }
+  ],
+  "clientProfiles": {
+    "profiles": [
+      {
+        "name": "cimd-profile",
+        "description": "Clients that identify themselves with a Client ID Metadata Document.",
+        "executors": [
+          {
+            "executor": "client-id-metadata-document",
+            "configuration": {
+              "cimd-allow-http-scheme": false,
+              "cimd-allow-permitted-domains": [
+                "artificialintelligist-academy.github.io",
+                "claude.ai",
+                "127.0.0.1",
+                "localhost"
+              ],
+              "cimd-restrict-same-domain": false,
+              "cimd-required-properties": [],
+              "cimd-resource-indicator-allow-list": [
+                "http://127.0.0.1:8000/mcp"
+              ],
+              "only-allow-confidential-client": false,
+              "accept-public-client-with-confidential-client-only-grant": false
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "clientPolicies": {
+    "policies": [
+      {
+        "name": "cimd-policy",
+        "description": "Accept Client ID Metadata Documents only from the copilot's site and from Claude.",
+        "enabled": true,
+        "conditions": [
+          {
+            "condition": "client-id-uri",
+            "configuration": {
+              "is-negative-logic": false,
+              "client-id-uri-scheme": ["https"],
+              "client-id-uri-allow-permitted-domains": [
+                "artificialintelligist-academy.github.io",
+                "claude.ai"
+              ]
+            }
+          }
+        ],
+        "profiles": ["cimd-profile"]
+      }
+    ]
+  },
+  "users": [
+    {
+      "username": "oncall",
+      "enabled": true,
+      "email": "oncall@example.com",
+      "emailVerified": true,
+      "firstName": "On",
+      "lastName": "Call",
+      "realmRoles": ["default-roles-flarepost"],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${FLAREPOST_ONCALL_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    }
+  ]
+}

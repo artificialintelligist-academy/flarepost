@@ -1,4 +1,4 @@
-# Flarepost and Redis, as we ran them in video 40, described in one file.
+# Flarepost, Redis and Keycloak, described in one file.
 name: flarepost
 
 services:
@@ -14,25 +14,52 @@ services:
   flarepost:
     build: .
     image: flarepost:dev
-    # Two instances, like the two containers of video 40.
-    deploy:
-      replicas: 2
-    # Only on this machine, one port per instance.
+    # One instance since video 50: OAuth needs one canonical URL for the
+    # server. More instances come back behind a single Service in Kubernetes;
+    # Redis and the shared requestState key stay ready for that.
     ports:
-      - "127.0.0.1:8000-8001:8000"
-    # Only the variables the server uses. Compose reads their values from .env
+      - "127.0.0.1:8000:8000"
+    # Only the variables the server uses. Compose reads the secrets from .env
     # when it starts; the Anthropic and GitHub keys stay with the copilot.
     environment:
       FLAREPOST_SLACK_WEBHOOK_URL: ${FLAREPOST_SLACK_WEBHOOK_URL}
       FLAREPOST_REQUEST_STATE_KEY: ${FLAREPOST_REQUEST_STATE_KEY}
-      FLAREPOST_TOKEN: ${FLAREPOST_TOKEN}
       FLAREPOST_REDIS_URL: redis://redis:6379/0
+      # OAuth instead of the shared token of video 47: Keycloak signs the
+      # tokens. The issuer and the resource are the public URLs every client
+      # sees; the public keys are downloaded over the compose network.
+      FLAREPOST_OAUTH_ISSUER: http://127.0.0.1:8080/realms/flarepost
+      FLAREPOST_OAUTH_RESOURCE: http://127.0.0.1:8000/mcp
+      FLAREPOST_OAUTH_JWKS_URL: http://keycloak:8080/realms/flarepost/protocol/openid-connect/certs
     volumes:
       - data:/data
     # Wait until Redis answers, or the lifespan fails as in video 40.
     depends_on:
       redis:
         condition: service_healthy
+
+  keycloak:
+    # The authorization server. CIMD and resource indicators are experimental
+    # in Keycloak, so the version is pinned.
+    image: quay.io/keycloak/keycloak:26.8.2
+    command:
+      - start-dev
+      - --import-realm
+      - --features=cimd,resource-indicators
+      # Browsers and hosts use this URL, and it is the issuer in every token.
+      - --hostname=http://127.0.0.1:8080
+      # Containers reach Keycloak as keycloak:8080 for back-channel calls.
+      - --hostname-backchannel-dynamic=true
+    # Secrets come from .env; the realm file reads the on-call password as a placeholder.
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
+      FLAREPOST_ONCALL_PASSWORD: ${FLAREPOST_ONCALL_PASSWORD}
+    # No volume: every new container imports the realm from the repository again.
+    volumes:
+      - ./keycloak:/opt/keycloak/data/import:ro
+    ports:
+      - "127.0.0.1:8080:8080"
 
 volumes:
   data:
