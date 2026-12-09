@@ -11,8 +11,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
 from mcp.server import MCPServer
 
-from flarepost import oauth, server
-from flarepost.oauth import JwtVerifier, OAuthConfig, oauth_config
+from flarepost import authz, oauth, server
+from flarepost.oauth import JwtVerifier, OAuthConfig, oauth_config, resource_metadata_url
 
 pytestmark = pytest.mark.anyio
 
@@ -21,6 +21,7 @@ CONFIG = OAuthConfig(
     resource="http://127.0.0.1:8000/mcp",
     jwks_url="http://keycloak:8080/realms/flarepost/protocol/openid-connect/certs",
 )
+METADATA = "http://127.0.0.1:8000/.well-known/oauth-protected-resource/mcp"
 COPILOT = "https://artificialintelligist-academy.github.io/flarepost/oauth/flarepost-copilot.json"
 KEYCLOAK_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 ATTACKER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -51,6 +52,16 @@ def sign(payload: dict, private_key=KEYCLOAK_KEY, kid: str = KID) -> str:
     return jwt.encode(payload, private_key, algorithm="RS256", headers={"kid": kid})
 
 
+def tool_call(name: str) -> dict:
+    """The JSON-RPC message a client sends to call a tool."""
+    return {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": name, "arguments": {"incident_id": 1}},
+    }
+
+
 def keycloak_publishes(published: list[dict]) -> tuple[httpx2.MockTransport, list[httpx2.Request]]:
     """A JWKS endpoint that serves whatever keys are in the list, and remembers each download."""
     downloads: list[httpx2.Request] = []
@@ -67,14 +78,23 @@ async def verify(token: str):
     return await JwtVerifier(CONFIG, transport).verify_token(token)
 
 
-async def call(token: str | None, method: str = "POST", path: str = "/mcp") -> httpx.Response:
-    """Talk to a Flarepost app that checks tokens with Keycloak's published key."""
+async def call(
+    token: str | None, method: str = "POST", path: str = "/mcp", body: dict | bytes | None = None
+) -> httpx.Response:
+    """Talk to a Flarepost app with all its tools that checks tokens with Keycloak's published key."""
     transport, _ = keycloak_publishes([public_jwk(KEYCLOAK_KEY, KID)])
-    app = MCPServer("Flarepost", **server.oauth_options(CONFIG, transport)).streamable_http_app()
+    verifier = JwtVerifier(CONFIG, transport)
+    flarepost = MCPServer("Flarepost", **server.oauth_options(verifier))
+    for module in server.TOOL_MODULES:
+        module.register(flarepost)
+    app = server.with_tool_scopes(flarepost.streamable_http_app(), verifier)
     headers = {"Authorization": f"Bearer {token}"} if token else {}
+    content = json.dumps(body).encode() if isinstance(body, dict) else body
+    if content is not None:
+        headers |= {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
     asgi = httpx.ASGITransport(app=app, raise_app_exceptions=False)
     async with httpx.AsyncClient(transport=asgi, base_url="http://127.0.0.1:8000") as http:
-        return await http.request(method, path, headers=headers)
+        return await http.request(method, path, headers=headers, content=content)
 
 
 async def test_a_token_keycloak_signed_for_flarepost_is_accepted():
@@ -144,9 +164,11 @@ async def test_without_a_token_the_answer_points_to_the_metadata():
     response = await call(None)
 
     assert response.status_code == 401
-    assert 'resource_metadata="http://127.0.0.1:8000/.well-known/oauth-protected-resource/mcp"' in (
-        response.headers["www-authenticate"]
-    )
+    assert f'resource_metadata="{METADATA}"' in response.headers["www-authenticate"]
+
+
+async def test_our_metadata_url_is_the_one_the_sdk_publishes():
+    assert resource_metadata_url(CONFIG) == METADATA
 
 
 async def test_the_metadata_names_flarepost_its_authorization_server_and_its_scope():
@@ -177,8 +199,66 @@ async def test_a_token_with_the_base_scope_gets_past_authorization():
     assert response.status_code not in (401, 403)
 
 
+async def test_a_reading_tool_needs_only_the_base_scope():
+    response = await call(sign(claims()), body=tool_call("get_incident"))
+
+    assert response.status_code not in (401, 403)
+
+
+async def test_changing_an_incident_asks_for_incidents_write():
+    response = await call(sign(claims()), body=tool_call("resolve_incident"))
+
+    challenge = response.headers["www-authenticate"]
+    assert response.status_code == 403
+    assert 'error="insufficient_scope"' in challenge
+    assert 'scope="incidents:read incidents:write"' in challenge
+    assert f'resource_metadata="{METADATA}"' in challenge
+    assert response.json()["error_description"] == "resolve_incident needs the incidents:write scope"
+
+
+async def test_with_incidents_write_the_call_reaches_the_server():
+    response = await call(sign(claims(scope="incidents:read incidents:write")), body=tool_call("resolve_incident"))
+
+    assert response.status_code not in (401, 403)
+
+
+async def test_posting_to_slack_needs_slack_post_even_with_incidents_write():
+    response = await call(sign(claims(scope="incidents:read incidents:write")), body=tool_call("post_to_slack"))
+
+    assert response.status_code == 403
+    assert 'scope="incidents:read slack:post"' in response.headers["www-authenticate"]
+
+
+async def test_one_challenge_names_every_scope_the_call_is_missing():
+    response = await call(sign(claims(scope="offline_access")), body=tool_call("resolve_incident"))
+
+    assert response.status_code == 403
+    assert 'scope="incidents:read incidents:write"' in response.headers["www-authenticate"]
+    assert "incidents:read and incidents:write" in response.json()["error_description"]
+
+
+async def test_a_tool_call_without_a_token_still_gets_the_sdk_401():
+    response = await call(None, body=tool_call("resolve_incident"))
+
+    assert response.status_code == 401
+
+
+async def test_a_forged_token_never_reaches_the_scope_check():
+    forged = sign(claims(scope="incidents:read incidents:write"), private_key=ATTACKER_KEY)
+
+    response = await call(forged, body=tool_call("resolve_incident"))
+
+    assert response.status_code == 401
+
+
+async def test_a_huge_body_is_refused():
+    response = await call(sign(claims()), body=b"x" * (authz.MAX_BODY + 1))
+
+    assert response.status_code == 413
+
+
 def test_oauth_and_the_shared_token_never_run_together(monkeypatch):
-    monkeypatch.setattr(server, "OAUTH", CONFIG)
+    monkeypatch.setattr(server, "VERIFIER", JwtVerifier(CONFIG))
     monkeypatch.setenv("FLAREPOST_TOKEN", "a" * 64)
 
     with pytest.raises(RuntimeError, match="not both"):

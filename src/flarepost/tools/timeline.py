@@ -10,6 +10,7 @@ from flarepost.domain import TimelineEntry
 from flarepost.errors import incident_not_found
 from flarepost.resources.incidents import notify_timeline_changed
 from flarepost.schemas import IncidentId, NoteText
+from flarepost.scopes import INCIDENTS_READ, INCIDENTS_WRITE
 from flarepost.tools.incidents import ADDS, READS
 
 
@@ -31,6 +32,13 @@ def get_timeline(incident_id: IncidentId) -> list[TimelineEntry]:
         return storage.get_timeline(conn, incident_id)
 
 
+# Each tool with its hints for the host and the scope a token needs to call it.
+TOOLS = [
+    (add_note, ADDS, INCIDENTS_WRITE),
+    (get_timeline, READS, INCIDENTS_READ),
+]
+
+
 def register(mcp: MCPServer) -> None:
-    mcp.tool(annotations=ADDS)(add_note)
-    mcp.tool(annotations=READS)(get_timeline)
+    for tool, annotations, _ in TOOLS:
+        mcp.tool(annotations=annotations)(tool)

@@ -17,6 +17,7 @@ from flarepost.errors import incident_not_found
 from flarepost.integrations import slack
 from flarepost.resources.incidents import notify_timeline_changed
 from flarepost.schemas import DraftId, IncidentId, SlackText
+from flarepost.scopes import SLACK_POST
 from flarepost.tools.incidents import ADDS, CHANGES, ELICITATION, NO_ANSWER
 
 DRAFT_TTL = timedelta(hours=1)
@@ -267,10 +268,18 @@ def _check_draft(draft_id: str, draft: StatusUpdateDraft | None) -> StatusUpdate
     return draft
 
 
+# Each tool with its hints for the host and the scope a token needs to call it.
+# Drafts only exist to end up in Slack, so working on them needs slack:post too.
+TOOLS = [
+    (post_to_slack, POSTS, SLACK_POST),
+    (post_incident_digest, POSTS, SLACK_POST),
+    (draft_status_update, ADDS, SLACK_POST),
+    (revise_status_update, CHANGES, SLACK_POST),
+    (publish_status_update, PUBLISHES, SLACK_POST),
+    (discard_status_update, CHANGES, SLACK_POST),
+]
+
+
 def register(mcp: MCPServer) -> None:
-    mcp.tool(annotations=POSTS)(post_to_slack)
-    mcp.tool(annotations=POSTS)(post_incident_digest)
-    mcp.tool(annotations=ADDS)(draft_status_update)
-    mcp.tool(annotations=CHANGES)(revise_status_update)
-    mcp.tool(annotations=PUBLISHES)(publish_status_update)
-    mcp.tool(annotations=CHANGES)(discard_status_update)
+    for tool, annotations, _ in TOOLS:
+        mcp.tool(annotations=annotations)(tool)

@@ -16,6 +16,7 @@ from flarepost.domain import Incident, IncidentPage, ResolvedIncident, Severity,
 from flarepost.errors import incident_not_found
 from flarepost.resources.incidents import notify_incident_changed
 from flarepost.schemas import Description, IncidentId, ResolutionSummary, Service, Title
+from flarepost.scopes import INCIDENTS_READ, INCIDENTS_WRITE
 
 DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 100
@@ -277,9 +278,16 @@ def _decode_cursor(cursor: str) -> int:
         ) from None
 
 
+# Each tool with its hints for the host and the scope a token needs to call it.
+TOOLS = [
+    (create_incident, ADDS, INCIDENTS_WRITE),
+    (get_incident, READS, INCIDENTS_READ),
+    (list_incidents, READS, INCIDENTS_READ),
+    (update_incident, CHANGES, INCIDENTS_WRITE),
+    (resolve_incident, CHANGES, INCIDENTS_WRITE),
+]
+
+
 def register(mcp: MCPServer) -> None:
-    mcp.tool(annotations=ADDS)(create_incident)
-    mcp.tool(annotations=READS)(get_incident)
-    mcp.tool(annotations=READS)(list_incidents)
-    mcp.tool(annotations=CHANGES)(update_incident)
-    mcp.tool(annotations=CHANGES)(resolve_incident)
+    for tool, annotations, _ in TOOLS:
+        mcp.tool(annotations=annotations)(tool)
