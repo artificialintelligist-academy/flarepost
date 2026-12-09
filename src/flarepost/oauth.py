@@ -10,6 +10,7 @@ import httpx2
 import jwt
 from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
+from mcp.server.mcpserver import Extension
 from pydantic import AnyHttpUrl
 
 from flarepost.scopes import INCIDENTS_READ
@@ -32,6 +33,7 @@ ALGORITHMS = ["RS256"]
 # An unknown kid may mean Keycloak rotated its keys, so they are downloaded
 # again, but at most once a minute: made-up kids must not flood Keycloak.
 REFRESH_AFTER = 60
+CLIENT_CREDENTIALS = "io.modelcontextprotocol/oauth-client-credentials"
 
 
 @dataclass(frozen=True)
@@ -39,6 +41,17 @@ class OAuthConfig:
     issuer: str
     resource: str
     jwks_url: str
+
+
+class ClientCredentials(Extension):
+    """Tell clients in server/discover that machines may connect with the OAuth client credentials grant.
+
+    Flarepost has nothing extra to do for them: a machine's token is checked
+    like a person's, its signature, audience and expiry, and the scope of each
+    tool. Advertising it lets a service know before it tries.
+    """
+
+    identifier = CLIENT_CREDENTIALS
 
 
 def oauth_config() -> OAuthConfig | None:

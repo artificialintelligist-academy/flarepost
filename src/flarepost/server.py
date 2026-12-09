@@ -13,7 +13,7 @@ from mcp.server.mcpserver import RequestStateSecurity
 from flarepost import completions
 from flarepost.authz import RequireToolScopes
 from flarepost.events import RedisSubscriptionBus
-from flarepost.oauth import JwtVerifier, auth_settings, oauth_config
+from flarepost.oauth import ClientCredentials, JwtVerifier, auth_settings, oauth_config
 from flarepost.prompts import postmortem
 from flarepost.resources import incidents as incident_resources
 from flarepost.resources import runbooks
@@ -49,10 +49,17 @@ def subscription_bus() -> RedisSubscriptionBus | None:
 
 
 def oauth_options(verifier: JwtVerifier | None) -> dict:
-    """With OAuth settings, the SDK requires a token on every HTTP request and publishes its metadata."""
+    """With OAuth settings, the SDK requires a token on every HTTP request and publishes its metadata.
+
+    The server also advertises that machines may connect with client credentials.
+    """
     if verifier is None:
         return {}
-    return {"auth": auth_settings(verifier.config), "token_verifier": verifier}
+    return {
+        "auth": auth_settings(verifier.config),
+        "token_verifier": verifier,
+        "extensions": [ClientCredentials()],
+    }
 
 
 def with_tool_scopes(app, verifier: JwtVerifier | None):

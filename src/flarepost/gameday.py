@@ -9,7 +9,7 @@ from datetime import datetime
 import anyio
 from mcp import Client
 
-from flarepost.remote import remote
+from flarepost.remote import monitor_options, remote
 
 DEFAULT_URL = "http://127.0.0.1:8000/mcp"
 TITLE = "Checkout latency rising"
@@ -49,9 +49,11 @@ def main() -> None:
 
 
 async def _play(url: str, interval: float) -> None:
-    # Every change goes through the server's tools, so clients subscribed to
-    # this incident are notified, just as if a person had made it.
-    async with Client(remote(url)) as client:
+    # The Game Day plays the monitoring system, which opens the incident and
+    # sends the alerts at any hour, so it logs in as itself and never as a
+    # person. Every change goes through the server's tools, so clients
+    # subscribed to this incident are notified, just as if a person had made it.
+    async with Client(remote(url, monitor_options(url))) as client:
         incident = await _call(
             client,
             "create_incident",
