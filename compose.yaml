@@ -50,11 +50,13 @@ services:
       - --hostname=http://127.0.0.1:8080
       # Containers reach Keycloak as keycloak:8080 for back-channel calls.
       - --hostname-backchannel-dynamic=true
-    # Secrets come from .env; the realm file reads the on-call password as a placeholder.
+    # Values come from .env; the realm file reads the last two as placeholders.
+    # The monitor's public key is not a secret, but each install creates its own.
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
       FLAREPOST_ONCALL_PASSWORD: ${FLAREPOST_ONCALL_PASSWORD}
+      FLAREPOST_MONITOR_PUBLIC_KEY: ${FLAREPOST_MONITOR_PUBLIC_KEY}
     # No volume: every new container imports the realm from the repository again.
     volumes:
       - ./keycloak:/opt/keycloak/data/import:ro

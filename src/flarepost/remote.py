@@ -1,4 +1,4 @@
-"""Reach a running Flarepost over Streamable HTTP: with its shared token, or by logging in with OAuth."""
+"""Reach a running Flarepost over Streamable HTTP: with its shared token, by logging in with OAuth, or as a machine."""
 
 import hashlib
 import json
@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlparse
 import anyio
 import httpx2
 from mcp.client.auth import AuthorizationCodeResult, OAuthClientProvider
+from mcp.client.auth.extensions.client_credentials import PrivateKeyJWTOAuthProvider, SignedJWTParameters
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
 
@@ -41,14 +42,23 @@ LOGIN_TIMEOUT = 300
 TOKENS_DIR = Path.home() / ".flarepost" / "oauth"
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
+# The monitoring system logs in as itself, a client registered in Keycloak,
+# by signing an assertion with its private key (OAuth client credentials).
+MONITOR_CLIENT_ID = "flarepost-monitor"
+MONITOR_KEY_ENV = "FLAREPOST_MONITOR_KEY"
+MONITOR_ISSUER_ENV = "FLAREPOST_MONITOR_ISSUER"
+DEFAULT_MONITOR_KEY = Path.home() / ".flarepost" / "monitor-key.pem"
+DEFAULT_MONITOR_ISSUER = "http://127.0.0.1:8080/realms/flarepost"
+
 
 @asynccontextmanager
-async def remote(url: str) -> AsyncIterator[tuple]:
-    """A transport for Client that reaches Flarepost at url.
+async def remote(url: str, options: dict | None = None) -> AsyncIterator[tuple]:
+    """A transport for Client that reaches Flarepost at url, as a person unless options say otherwise.
 
     We create the HTTP client, so we close it: the SDK only closes the clients it creates.
     """
-    async with httpx2.AsyncClient(timeout=TIMEOUT, **http_options(url)) as http:
+    options = http_options(url) if options is None else options
+    async with httpx2.AsyncClient(timeout=TIMEOUT, **options) as http:
         async with streamable_http_client(url, http_client=http) as streams:
             yield streams
 
@@ -61,7 +71,7 @@ def http_options(url: str) -> dict:
     """
     token = os.environ.get(TOKEN_ENV)
     if token:
-        return {"headers": {"Authorization": f"Bearer {token}"}}
+        return _shared_token(token)
     login = BrowserLogin()
     provider = OAuthClientProvider(
         server_url=url,
@@ -72,6 +82,70 @@ def http_options(url: str) -> dict:
         client_metadata_url=CLIENT_METADATA_URL,
     )
     return {"auth": provider}
+
+
+def monitor_options(url: str) -> dict:
+    """How the monitoring system reaches Flarepost: as itself, with nobody there to log in.
+
+    It proves who it is by signing a short-lived assertion with its private
+    key, which never leaves this machine, and gets a token from the client
+    credentials grant. The token names the monitor, not a person.
+
+    It asks for the scopes the server challenges for, like every MCP client:
+    the base scope first, then incidents:write the first time a tool needs it,
+    with no browser in between. What it may ever get is decided in Keycloak,
+    where flarepost-monitor can only have the two incidents scopes. With the
+    shared FLAREPOST_TOKEN of a local server it uses that, like every other client.
+    """
+    token = os.environ.get(TOKEN_ENV)
+    if token:
+        return _shared_token(token)
+    path = Path(os.environ.get(MONITOR_KEY_ENV, DEFAULT_MONITOR_KEY)).expanduser()
+    try:
+        key = path.read_text()
+    except FileNotFoundError:
+        raise RuntimeError(
+            f"The monitor's private key is not at {path}. Create it as .env.example shows, "
+            f"or set {MONITOR_KEY_ENV} to where it is."
+        ) from None
+    assertion = SignedJWTParameters(issuer=MONITOR_CLIENT_ID, subject=MONITOR_CLIENT_ID, signing_key=key)
+    provider = PrivateKeyJWTOAuthProvider(
+        server_url=url,
+        storage=MemoryTokenStorage(),
+        client_id=MONITOR_CLIENT_ID,
+        assertion_provider=assertion.create_assertion_provider(),
+        # Only Keycloak may receive the monitor's assertions, wherever the server points.
+        issuer=os.environ.get(MONITOR_ISSUER_ENV, DEFAULT_MONITOR_ISSUER),
+    )
+    return {"auth": provider}
+
+
+def _shared_token(token: str) -> dict:
+    return {"headers": {"Authorization": f"Bearer {token}"}}
+
+
+class MemoryTokenStorage:
+    """Keep a machine's tokens only while it runs.
+
+    The client credentials grant gives no refresh token: when the access token
+    expires, the monitor signs a new assertion. Nothing is worth writing to disk.
+    """
+
+    def __init__(self):
+        self.tokens: OAuthToken | None = None
+        self.client_info: OAuthClientInformationFull | None = None
+
+    async def get_tokens(self) -> OAuthToken | None:
+        return self.tokens
+
+    async def set_tokens(self, tokens: OAuthToken) -> None:
+        self.tokens = tokens
+
+    async def get_client_info(self) -> OAuthClientInformationFull | None:
+        return self.client_info
+
+    async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
+        self.client_info = client_info
 
 
 class FileTokenStorage:
@@ -153,7 +227,7 @@ class BrowserLogin:
         except OSError:
             raise RuntimeError(
                 f"Port {self.port} is busy, so the login cannot finish. "
-                "Close any other copilot or Game Day that is logging in and try again."
+                "Close any other copilot that is logging in and try again."
             ) from None
         print("Opening your browser to log in to Flarepost...")
         webbrowser.open(authorization_url)
