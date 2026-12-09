@@ -39,7 +39,8 @@ def server_parameters() -> StdioServerParameters:
 def flarepost_server() -> AbstractAsyncContextManager | StdioServerParameters:
     """Use a running Flarepost over Streamable HTTP if FLAREPOST_URL is set, else start one over stdio.
 
-    Over HTTP the connection sends FLAREPOST_TOKEN, if it is set.
+    Over HTTP the connection logs in with OAuth when the server asks for it,
+    or sends FLAREPOST_TOKEN instead if it is set.
     """
     url = os.environ.get(FLAREPOST_URL_ENV)
     return remote(url) if url else server_parameters()
