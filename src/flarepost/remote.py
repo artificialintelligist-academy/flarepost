@@ -49,8 +49,6 @@ MONITOR_KEY_ENV = "FLAREPOST_MONITOR_KEY"
 MONITOR_ISSUER_ENV = "FLAREPOST_MONITOR_ISSUER"
 DEFAULT_MONITOR_KEY = Path.home() / ".flarepost" / "monitor-key.pem"
 DEFAULT_MONITOR_ISSUER = "http://127.0.0.1:8080/realms/flarepost"
-# Only what the monitor does: open incidents, add alerts and read them back.
-MONITOR_SCOPE = "incidents:read incidents:write"
 
 
 @asynccontextmanager
@@ -91,9 +89,13 @@ def monitor_options(url: str) -> dict:
 
     It proves who it is by signing a short-lived assertion with its private
     key, which never leaves this machine, and gets a token from the client
-    credentials grant. The token names the monitor, not a person, and carries
-    only the monitor's scopes. With the shared FLAREPOST_TOKEN of a local
-    server it uses that, like every other client.
+    credentials grant. The token names the monitor, not a person.
+
+    It asks for the scopes the server challenges for, like every MCP client:
+    the base scope first, then incidents:write the first time a tool needs it,
+    with no browser in between. What it may ever get is decided in Keycloak,
+    where flarepost-monitor can only have the two incidents scopes. With the
+    shared FLAREPOST_TOKEN of a local server it uses that, like every other client.
     """
     token = os.environ.get(TOKEN_ENV)
     if token:
@@ -112,7 +114,6 @@ def monitor_options(url: str) -> dict:
         storage=MemoryTokenStorage(),
         client_id=MONITOR_CLIENT_ID,
         assertion_provider=assertion.create_assertion_provider(),
-        scope=MONITOR_SCOPE,
         # Only Keycloak may receive the monitor's assertions, wherever the server points.
         issuer=os.environ.get(MONITOR_ISSUER_ENV, DEFAULT_MONITOR_ISSUER),
     )
