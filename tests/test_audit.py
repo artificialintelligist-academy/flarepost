@@ -1,4 +1,4 @@
-"""Every HTTP request leaves one audit line: who called what, and how it ended."""
+"""Every HTTP request is read once and leaves one audit line: who called what, how it ended, and its trace."""
 
 import json
 import logging
@@ -6,11 +6,13 @@ import logging
 import pytest
 from mcp.server.auth.provider import AccessToken
 
-from flarepost.audit import MAX_VALUE, TOKEN_KEY, AuditLog
+from flarepost.audit import MAX_BODY, MAX_VALUE, MESSAGE_KEY, TOKEN_KEY, AuditLog
 from flarepost.logs import JsonFormatter
 
 GOOD = "a-valid-token"
 TOOL_CALL = {"authorization": f"Bearer {GOOD}", "mcp-method": "tools/call", "mcp-name": "resolve_incident"}
+# The example of SEP-414: a W3C traceparent, its trace id is the second part.
+TRACEPARENT = "00-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01"
 
 
 class FakeVerifier:
@@ -23,15 +25,26 @@ class FakeVerifier:
         return access, None
 
 
-def answering(status: int):
+def tool_call(meta: dict | None = None) -> bytes:
+    params = {"name": "resolve_incident", "arguments": {"incident_id": 1}}
+    if meta is not None:
+        params["_meta"] = meta
+    return json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}).encode()
+
+
+def answering(status: int, bodies: list[bytes] | None = None):
+    """Stands in for the layers inside: it reads the body, keeps it, and answers with this status."""
+
     async def app(scope, receive, send):
+        if bodies is not None:
+            bodies.append((await receive())["body"])
         await send({"type": "http.response.start", "status": status, "headers": []})
         await send({"type": "http.response.body", "body": b""})
 
     return app
 
 
-async def request(app, headers: dict[str, str]) -> dict:
+async def request(app, headers: dict[str, str], body: bytes = b"") -> dict:
     scope = {
         "type": "http",
         "method": "POST",
@@ -40,7 +53,7 @@ async def request(app, headers: dict[str, str]) -> dict:
     }
 
     async def receive():
-        return {"type": "http.request", "body": b"", "more_body": False}
+        return {"type": "http.request", "body": body, "more_body": False}
 
     async def send(message):
         pass
@@ -63,7 +76,7 @@ def audit(caplog):
 
 @pytest.mark.anyio
 async def test_a_tool_call_records_who_called_which_tool(audit):
-    await request(AuditLog(answering(200), FakeVerifier()), TOOL_CALL)
+    await request(AuditLog(answering(200), FakeVerifier()), TOOL_CALL, tool_call())
 
     text, entry = audit()
     assert entry["level"] == "INFO"
@@ -73,12 +86,21 @@ async def test_a_tool_call_records_who_called_which_tool(audit):
     assert entry["oauth.client_id"] == "flarepost-copilot"
     assert entry["http.response.status_code"] == 200
     assert "error.type" not in entry
+    assert "trace_id" not in entry
     assert GOOD not in text
 
 
 @pytest.mark.anyio
+async def test_the_audit_line_points_to_the_trace_the_client_started(audit):
+    await request(AuditLog(answering(200), FakeVerifier()), TOOL_CALL, tool_call({"traceparent": TRACEPARENT}))
+
+    _, entry = audit()
+    assert entry["trace_id"] == "0af7651916cd43dd8448eb211c80319c"
+
+
+@pytest.mark.anyio
 async def test_a_missing_scope_is_a_warning_that_says_who(audit):
-    await request(AuditLog(answering(403), FakeVerifier()), TOOL_CALL)
+    await request(AuditLog(answering(403), FakeVerifier()), TOOL_CALL, tool_call())
 
     _, entry = audit()
     assert entry["level"] == "WARNING"
@@ -88,7 +110,8 @@ async def test_a_missing_scope_is_a_warning_that_says_who(audit):
 
 @pytest.mark.anyio
 async def test_a_bad_token_is_a_warning_that_says_why_but_not_who(audit):
-    await request(AuditLog(answering(401), FakeVerifier()), {**TOOL_CALL, "authorization": "Bearer forged"})
+    headers = {**TOOL_CALL, "authorization": "Bearer forged"}
+    await request(AuditLog(answering(401), FakeVerifier()), headers, tool_call())
 
     text, entry = audit()
     assert entry["level"] == "WARNING"
@@ -98,16 +121,35 @@ async def test_a_bad_token_is_a_warning_that_says_why_but_not_who(audit):
 
 
 @pytest.mark.anyio
-async def test_the_layers_inside_get_the_verified_token(audit):
-    scope = await request(AuditLog(answering(200), FakeVerifier()), TOOL_CALL)
+async def test_a_huge_body_is_refused_before_anything_inside_runs(audit):
+    bodies: list[bytes] = []
+    await request(AuditLog(answering(200, bodies), FakeVerifier()), TOOL_CALL, b"x" * (MAX_BODY + 1))
+
+    _, entry = audit()
+    assert entry["http.response.status_code"] == 413
+    assert bodies == []
+
+
+@pytest.mark.anyio
+async def test_the_layers_inside_get_the_verified_token_and_the_message(audit):
+    scope = await request(AuditLog(answering(200), FakeVerifier()), TOOL_CALL, tool_call())
 
     assert scope[TOKEN_KEY].subject == "user-123"
+    assert scope[MESSAGE_KEY]["params"]["name"] == "resolve_incident"
+
+
+@pytest.mark.anyio
+async def test_the_layers_inside_still_read_the_whole_body(audit):
+    bodies: list[bytes] = []
+    await request(AuditLog(answering(200, bodies), FakeVerifier()), TOOL_CALL, tool_call())
+
+    assert bodies == [tool_call()]
 
 
 @pytest.mark.anyio
 async def test_a_local_server_records_the_shared_token_without_its_value(audit):
     headers = {**TOOL_CALL, "authorization": "Bearer local-secret"}
-    await request(AuditLog(answering(200), shared_token=True), headers)
+    await request(AuditLog(answering(200), shared_token=True), headers, tool_call())
 
     text, entry = audit()
     assert entry["user.id"] == "shared-token"
@@ -117,7 +159,7 @@ async def test_a_local_server_records_the_shared_token_without_its_value(audit):
 @pytest.mark.anyio
 async def test_client_headers_cannot_forge_lines_or_flood_the_log(audit):
     headers = {**TOOL_CALL, "mcp-name": 'evil\n{"level": "INFO"}' + "x" * 1000}
-    await request(AuditLog(answering(200), FakeVerifier()), headers)
+    await request(AuditLog(answering(200), FakeVerifier()), headers, tool_call())
 
     text, entry = audit()
     assert "\n" not in text
