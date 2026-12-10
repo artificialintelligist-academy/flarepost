@@ -5,6 +5,7 @@ kind: Kustomization
 namespace: flarepost
 resources:
   - k8s/namespace.yaml
+  - k8s/postgres.yaml
   - k8s/redis.yaml
   - k8s/keycloak.yaml
   - k8s/flarepost.yaml
@@ -17,6 +18,9 @@ secretGenerator:
   - name: flarepost
     envs:
       - k8s/secrets/flarepost.env
+  - name: postgres
+    envs:
+      - k8s/secrets/postgres.env
   - name: keycloak
     envs:
       - k8s/secrets/keycloak.env
