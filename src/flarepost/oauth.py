@@ -1,6 +1,5 @@
 """OAuth for the HTTP server: Flarepost is a resource server that checks Keycloak's signed tokens."""
 
-import logging
 import os
 import time
 from dataclasses import dataclass
@@ -14,8 +13,6 @@ from mcp.server.mcpserver import Extension
 from pydantic import AnyHttpUrl
 
 from flarepost.scopes import INCIDENTS_READ
-
-logger = logging.getLogger(__name__)
 
 ISSUER_ENV = "FLAREPOST_OAUTH_ISSUER"
 RESOURCE_ENV = "FLAREPOST_OAUTH_RESOURCE"
@@ -95,6 +92,16 @@ class JwtVerifier:
         self.fetched_at = float("-inf")
 
     async def verify_token(self, token: str) -> AccessToken | None:
+        """What the SDK asks for: the token if it is valid, None if not."""
+        access, _ = await self.inspect(token)
+        return access
+
+    async def inspect(self, token: str) -> tuple[AccessToken | None, str | None]:
+        """The token if it is valid, or why it was refused.
+
+        It writes nothing: the audit layer records the reason once, in the line
+        of the request, and never the token itself.
+        """
         try:
             key = await self._signing_key(jwt.get_unverified_header(token).get("kid"))
             claims = jwt.decode(
@@ -106,10 +113,8 @@ class JwtVerifier:
                 options={"require": ["exp", "iss", "aud", "sub"]},
             )
         except (jwt.PyJWTError, httpx2.HTTPError, ValueError) as error:
-            # Never the token in the log, only why it was refused.
-            logger.warning("Refused a token: %s", type(error).__name__)
-            return None
-        return AccessToken(
+            return None, type(error).__name__
+        access = AccessToken(
             token=token,
             client_id=claims.get("azp") or claims.get("client_id") or "",
             scopes=claims.get("scope", "").split(),
@@ -118,6 +123,7 @@ class JwtVerifier:
             subject=claims["sub"],
             claims=claims,
         )
+        return access, None
 
     async def _signing_key(self, kid: str | None) -> jwt.PyJWK:
         key = self._find(kid)

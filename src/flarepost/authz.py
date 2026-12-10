@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from mcp.server.auth.provider import AccessToken
 
+from flarepost.audit import TOKEN_KEY
 from flarepost.oauth import REQUIRED_SCOPES, JwtVerifier, resource_metadata_url
 
 # Flarepost's largest input is a 2000-character note. 1 MiB leaves plenty of
@@ -34,7 +35,8 @@ class RequireToolScopes:
 
     It only decides when the token is valid. Without one, or with a bad one,
     the request goes on and the SDK answers 401 exactly as before, so there is
-    still a single place that refuses tokens.
+    still a single place that refuses tokens. When the audit layer outside has
+    already verified the token, this layer uses that result.
     """
 
     def __init__(self, app, verifier: JwtVerifier, tool_scopes: Mapping[str, str]):
@@ -72,6 +74,9 @@ class RequireToolScopes:
         return scope["type"] == "http" and scope["method"] == "POST" and scope["path"].rstrip("/") == self.path
 
     async def _token(self, scope) -> AccessToken | None:
+        # Verified once by the audit layer: checking again would log a bad token twice.
+        if TOKEN_KEY in scope:
+            return scope[TOKEN_KEY]
         header = dict(scope["headers"]).get(b"authorization", b"").decode("latin-1")
         kind, _, token = header.partition(" ")
         if kind.lower() != "bearer" or not token.strip():
