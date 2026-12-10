@@ -1,24 +1,17 @@
-# The database, on a volume the cluster provides. ReadWriteOnce: one node at a time.
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: flarepost-data
-spec:
-  accessModes: ["ReadWriteOnce"]
-  resources:
-    requests:
-      storage: 1Gi
----
+# Flarepost keeps no state on disk: incidents live in PostgreSQL, events go through Redis.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: flarepost
 spec:
-  # One replica while the incidents live in SQLite on a single node's volume.
-  replicas: 1
-  # Stop the old pod before starting the new one, so they never wait for the same volume.
+  # Any replica can answer any request, because they all share PostgreSQL, Redis and the state key.
+  replicas: 3
+  # Replace one pod at a time and keep the three serving while the new one gets ready.
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: flarepost
@@ -32,6 +25,8 @@ spec:
         - maxSkew: 1
           topologyKey: kubernetes.io/hostname
           whenUnsatisfiable: DoNotSchedule
+          # Count only nodes the pods can run on, not the tainted control plane.
+          nodeTaintsPolicy: Honor
           labelSelector:
             matchLabels:
               app: flarepost
@@ -58,6 +53,14 @@ spec:
                 secretKeyRef:
                   name: flarepost
                   key: FLAREPOST_REQUEST_STATE_KEY
+            # The password lives only in the postgres Secret; the URL is built from it.
+            - name: FLAREPOST_POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres
+                  key: POSTGRES_PASSWORD
+            - name: FLAREPOST_DB
+              value: postgresql://flarepost:$(FLAREPOST_POSTGRES_PASSWORD)@postgres:5432/flarepost
             - name: FLAREPOST_REDIS_URL
               value: redis://redis:6379/0
             # The issuer and the resource are the public URLs every client sees;
@@ -82,19 +85,12 @@ spec:
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
-          volumeMounts:
-            - name: data
-              mountPath: /data
           resources:
             requests:
               cpu: 100m
               memory: 128Mi
             limits:
               memory: 256Mi
-      volumes:
-        - name: data
-          persistentVolumeClaim:
-            claimName: flarepost-data
 ---
 # One address for every replica: NodePort 30800, which kind publishes on 127.0.0.1:8000.
 apiVersion: v1
