@@ -10,7 +10,8 @@ import uvicorn
 from mcp.server import CacheHint, MCPServer
 from mcp.server.mcpserver import RequestStateSecurity
 
-from flarepost import completions
+from flarepost import completions, logs
+from flarepost.audit import AuditLog
 from flarepost.authz import RequireToolScopes
 from flarepost.events import RedisSubscriptionBus
 from flarepost.oauth import ClientCredentials, JwtVerifier, auth_settings, oauth_config
@@ -66,6 +67,9 @@ def with_tool_scopes(app, verifier: JwtVerifier | None):
     """With OAuth, every tools/call also needs the scope of its tool. The same verifier checks both."""
     return app if verifier is None else RequireToolScopes(app, verifier, TOOL_SCOPES)
 
+
+# JSON logs before MCPServer exists, so the SDK's own logging setup has nothing left to do.
+logs.configure()
 
 BUS = subscription_bus()
 OAUTH = oauth_config()
@@ -147,12 +151,14 @@ def http_app():
     needs its tool's scope. Without it, the shared FLAREPOST_TOKEN of a local
     server, which allows every tool, or nothing. Never both: a server that
     accepted a shared secret next to OAuth would have a back door.
+    The audit layer wraps them all, so refused requests are recorded too.
     """
     token = os.environ.get(TOKEN_ENV)
     if token and VERIFIER is not None:
         raise RuntimeError(f"Use OAuth or {TOKEN_ENV}, not both. Unset {TOKEN_ENV} to use OAuth.")
     app = mcp.streamable_http_app()
-    return RequireToken(app, token) if token else with_tool_scopes(app, VERIFIER)
+    inner = RequireToken(app, token) if token else with_tool_scopes(app, VERIFIER)
+    return AuditLog(inner, VERIFIER, shared_token=bool(token))
 
 
 def main() -> None:
@@ -168,12 +174,16 @@ def main() -> None:
         # 0.0.0.0 so Docker can forward the port. The app still accepts only
         # localhost Host and Origin headers, which protects it from DNS rebinding.
         # uvicorn needs the app's import path, not the app, to start workers.
+        # Its own log setup is off: its messages reach our JSON handler, and the
+        # audit layer replaces its access log with one that says who did what.
         uvicorn.run(
             "flarepost.server:http_app",
             factory=True,
             host=args.host,
             port=args.port,
             workers=args.workers,
+            log_config=None,
+            access_log=False,
         )
     else:
         mcp.run()

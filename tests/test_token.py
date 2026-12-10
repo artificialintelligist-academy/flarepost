@@ -4,6 +4,7 @@ import httpx
 import pytest
 
 from flarepost import server
+from flarepost.audit import AuditLog
 from flarepost.server import RequireToken
 
 pytestmark = pytest.mark.anyio
@@ -47,10 +48,14 @@ async def test_the_right_token_goes_through():
 async def test_without_flarepost_token_the_app_is_open(monkeypatch):
     monkeypatch.delenv("FLAREPOST_TOKEN", raising=False)
 
-    assert not isinstance(server.http_app(), RequireToken)
+    assert not isinstance(server.http_app().app, RequireToken)
 
 
 async def test_with_flarepost_token_the_app_needs_it(monkeypatch):
     monkeypatch.setenv("FLAREPOST_TOKEN", TOKEN)
 
-    assert isinstance(server.http_app(), RequireToken)
+    app = server.http_app()
+
+    # The audit layer goes outside, so a refused request is still recorded.
+    assert isinstance(app, AuditLog)
+    assert isinstance(app.app, RequireToken)
