@@ -68,10 +68,15 @@ def with_tool_scopes(app, verifier: JwtVerifier | None):
     return app if verifier is None else RequireToolScopes(app, verifier, TOOL_SCOPES)
 
 
-# JSON logs before MCPServer exists, so the SDK's own logging setup has nothing left to do.
-logs.configure()
-# The SDK traces every message already; this only sends the spans somewhere, if configured.
-telemetry.configure("flarepost")
+def observe() -> None:
+    """JSON logs, and spans sent to a backend if one is configured, for this server process.
+
+    It runs from the entry points, never on import: the copilot and the Game
+    Day import this package too, and they set up their own telemetry.
+    """
+    logs.configure()
+    telemetry.configure("flarepost")
+
 
 BUS = subscription_bus()
 OAUTH = oauth_config()
@@ -149,12 +154,15 @@ class RequireToken:
 def http_app():
     """The Streamable HTTP app. With several workers, uvicorn builds one in each process.
 
-    With OAuth, the SDK checks every token Keycloak signed and each tool call
-    needs its tool's scope. Without it, the shared FLAREPOST_TOKEN of a local
-    server, which allows every tool, or nothing. Never both: a server that
-    accepted a shared secret next to OAuth would have a back door.
-    The audit layer wraps them all, so refused requests are recorded too.
+    That makes it the entry point of every server process over HTTP, so this is
+    where logs and traces are set up. With OAuth, the SDK checks every token
+    Keycloak signed and each tool call needs its tool's scope. Without it, the
+    shared FLAREPOST_TOKEN of a local server, which allows every tool, or
+    nothing. Never both: a server that accepted a shared secret next to OAuth
+    would have a back door. The audit layer wraps them all, so refused
+    requests are recorded too.
     """
+    observe()
     token = os.environ.get(TOKEN_ENV)
     if token and VERIFIER is not None:
         raise RuntimeError(f"Use OAuth or {TOKEN_ENV}, not both. Unset {TOKEN_ENV} to use OAuth.")
@@ -188,6 +196,7 @@ def main() -> None:
             access_log=False,
         )
     else:
+        observe()
         mcp.run()
 
 

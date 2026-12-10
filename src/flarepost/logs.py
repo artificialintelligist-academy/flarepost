@@ -45,9 +45,10 @@ class JsonFormatter(logging.Formatter):
 def configure() -> None:
     """Send every log, ours, the SDK's and uvicorn's, through the JSON formatter.
 
-    Call it before creating MCPServer: the SDK sets up logging with
-    logging.basicConfig, which does nothing once the root logger has a handler.
+    Only the server process calls it, from its entry point. Creating MCPServer
+    has already given the root logger the SDK's Rich handler, so force=True
+    replaces it instead of adding a second one.
     """
     handler = logging.StreamHandler(sys.stderr)
     handler.setFormatter(JsonFormatter())
-    logging.basicConfig(level=os.environ.get(LEVEL_ENV, "INFO").upper(), handlers=[handler])
+    logging.basicConfig(level=os.environ.get(LEVEL_ENV, "INFO").upper(), handlers=[handler], force=True)
