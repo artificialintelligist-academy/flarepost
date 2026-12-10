@@ -34,10 +34,11 @@ SAMPLE_INCIDENTS = [
 
 
 def main() -> None:
+    # describe() and not the raw setting: a PostgreSQL URL carries its password.
     with closing(storage.connect()) as conn:
         if storage.list_incidents(conn):
-            print(f"{storage.db_path()} already has incidents, nothing to seed.")
+            print(f"{storage.describe()} already has incidents, nothing to seed.")
             return
         for title, service, severity, description in SAMPLE_INCIDENTS:
             storage.create_incident(conn, title, service, severity, description)
-    print(f"Seeded {len(SAMPLE_INCIDENTS)} incidents into {storage.db_path()}.")
+    print(f"Seeded {len(SAMPLE_INCIDENTS)} incidents into {storage.describe()}.")
