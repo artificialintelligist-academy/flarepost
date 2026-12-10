@@ -1,10 +1,21 @@
-"""Shared fixtures: every test gets its own database and an in-memory client."""
+"""Shared fixtures: every test gets its own database and an in-memory client.
+
+The tests use a fresh SQLite file each. With FLAREPOST_TEST_POSTGRES set to a
+PostgreSQL URL they all run against that database instead, from empty tables,
+so both engines pass the same suite.
+"""
+
+import os
+from contextlib import closing
 
 import pytest
 from mcp import Client
 from mcp.types import ElicitResult
 
+from flarepost import storage
 from flarepost.server import mcp
+
+POSTGRES_ENV = "FLAREPOST_TEST_POSTGRES"
 
 
 @pytest.fixture
@@ -14,8 +25,12 @@ def anyio_backend():
 
 @pytest.fixture(autouse=True)
 def isolated_env(tmp_path, monkeypatch):
-    monkeypatch.setenv("FLAREPOST_DB", str(tmp_path / "flarepost.db"))
+    postgres = os.environ.get(POSTGRES_ENV)
+    monkeypatch.setenv("FLAREPOST_DB", postgres or str(tmp_path / "flarepost.db"))
     monkeypatch.delenv("FLAREPOST_SLACK_WEBHOOK_URL", raising=False)
+    if postgres:
+        with closing(storage.connect()) as conn, conn.transaction():
+            conn.execute("TRUNCATE drafts, timeline, incidents RESTART IDENTITY")
 
 
 @pytest.fixture
