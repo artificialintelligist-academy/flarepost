@@ -10,7 +10,7 @@ import uvicorn
 from mcp.server import CacheHint, MCPServer
 from mcp.server.mcpserver import RequestStateSecurity
 
-from flarepost import completions, logs
+from flarepost import completions, logs, telemetry
 from flarepost.audit import AuditLog
 from flarepost.authz import RequireToolScopes
 from flarepost.events import RedisSubscriptionBus
@@ -70,6 +70,8 @@ def with_tool_scopes(app, verifier: JwtVerifier | None):
 
 # JSON logs before MCPServer exists, so the SDK's own logging setup has nothing left to do.
 logs.configure()
+# The SDK traces every message already; this only sends the spans somewhere, if configured.
+telemetry.configure("flarepost")
 
 BUS = subscription_bus()
 OAUTH = oauth_config()

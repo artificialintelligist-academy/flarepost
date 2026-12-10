@@ -10,6 +10,8 @@ import socket
 import sys
 from datetime import UTC, datetime
 
+from opentelemetry import trace
+
 LEVEL_ENV = "FLAREPOST_LOG_LEVEL"
 # In Kubernetes the host name is the pod's name, so each line says which replica wrote it.
 REPLICA = socket.gethostname()
@@ -29,6 +31,11 @@ class JsonFormatter(logging.Formatter):
             "replica": REPLICA,
             "message": record.getMessage(),
         }
+        # A line written inside a span points to it, so it can be found in its trace.
+        span = trace.get_current_span().get_span_context()
+        if span.is_valid:
+            entry["trace_id"] = format(span.trace_id, "032x")
+            entry["span_id"] = format(span.span_id, "016x")
         entry.update({key: value for key, value in vars(record).items() if key not in SKIPPED_FIELDS})
         if record.exc_info:
             entry["error"] = self.formatException(record.exc_info)
