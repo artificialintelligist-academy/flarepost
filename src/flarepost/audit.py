@@ -40,7 +40,7 @@ class AuditLog:
             await self.app(scope, receive, send)
             return
         started = time.perf_counter()
-        token = await self._verify(scope)
+        token, refused = await self._verify(scope)
         status = 500  # what the client gets if the app fails before answering
 
         async def send_and_record(message):
@@ -52,21 +52,21 @@ class AuditLog:
         try:
             await self.app(scope, receive, send_and_record)
         finally:
-            self._record(scope, token, status, started)
+            self._record(scope, token, refused, status, started)
 
-    async def _verify(self, scope) -> AccessToken | None:
-        """Check the bearer token once and leave the result for the layers inside."""
+    async def _verify(self, scope) -> tuple[AccessToken | None, str | None]:
+        """Check the bearer token once, leave it for the layers inside, and keep why it was refused."""
         if self.verifier is None:
-            return None
+            return None, None
         header = dict(scope["headers"]).get(b"authorization", b"").decode("latin-1")
         kind, _, value = header.partition(" ")
-        token = None
+        token, refused = None, None
         if kind.lower() == "bearer" and value.strip():
-            token = await self.verifier.verify_token(value.strip())
+            token, refused = await self.verifier.inspect(value.strip())
         scope[TOKEN_KEY] = token
-        return token
+        return token, refused
 
-    def _record(self, scope, token: AccessToken | None, status: int, started: float) -> None:
+    def _record(self, scope, token: AccessToken | None, refused: str | None, status: int, started: float) -> None:
         fields = {
             "http.request.method": scope["method"],
             "url.path": scope["path"],
@@ -85,6 +85,8 @@ class AuditLog:
             fields["oauth.client_id"] = token.client_id
         elif self.shared_token and status != 401:
             fields["user.id"] = SHARED_TOKEN
+        if refused:
+            fields["error.type"] = refused
         summary = " ".join(str(part) for part in (scope["method"], scope["path"], method, name, status) if part)
         # Refused requests are security events: they stand out from the normal traffic.
         level = logging.WARNING if status >= 400 else logging.INFO

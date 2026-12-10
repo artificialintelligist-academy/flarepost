@@ -36,3 +36,9 @@ def test_an_error_and_its_traceback_stay_on_one_line():
 
     assert "\n" not in line
     assert "RuntimeError: Redis went away" in json.loads(line)["error"]
+
+
+def test_the_terminal_colours_of_uvicorn_are_left_out():
+    line = JsonFormatter().format(record(color_message="hello \u001b[36mworld\u001b[0m"))
+
+    assert "color_message" not in json.loads(line)

@@ -14,12 +14,13 @@ TOOL_CALL = {"authorization": f"Bearer {GOOD}", "mcp-method": "tools/call", "mcp
 
 
 class FakeVerifier:
-    """Accepts a single token, as Keycloak's signature would."""
+    """Accepts a single token, as Keycloak's signature would, and calls every other one expired."""
 
-    async def verify_token(self, token: str) -> AccessToken | None:
+    async def inspect(self, token: str) -> tuple[AccessToken | None, str | None]:
         if token != GOOD:
-            return None
-        return AccessToken(token=token, client_id="flarepost-copilot", scopes=["incidents:read"], subject="user-123")
+            return None, "ExpiredSignatureError"
+        access = AccessToken(token=token, client_id="flarepost-copilot", scopes=["incidents:read"], subject="user-123")
+        return access, None
 
 
 def answering(status: int):
@@ -71,6 +72,7 @@ async def test_a_tool_call_records_who_called_which_tool(audit):
     assert entry["user.id"] == "user-123"
     assert entry["oauth.client_id"] == "flarepost-copilot"
     assert entry["http.response.status_code"] == 200
+    assert "error.type" not in entry
     assert GOOD not in text
 
 
@@ -85,11 +87,12 @@ async def test_a_missing_scope_is_a_warning_that_says_who(audit):
 
 
 @pytest.mark.anyio
-async def test_a_bad_token_is_a_warning_without_identity(audit):
+async def test_a_bad_token_is_a_warning_that_says_why_but_not_who(audit):
     await request(AuditLog(answering(401), FakeVerifier()), {**TOOL_CALL, "authorization": "Bearer forged"})
 
     text, entry = audit()
     assert entry["level"] == "WARNING"
+    assert entry["error.type"] == "ExpiredSignatureError"
     assert "user.id" not in entry
     assert "forged" not in text
 

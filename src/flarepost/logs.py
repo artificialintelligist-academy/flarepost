@@ -14,7 +14,8 @@ LEVEL_ENV = "FLAREPOST_LOG_LEVEL"
 # In Kubernetes the host name is the pod's name, so each line says which replica wrote it.
 REPLICA = socket.gethostname()
 # Attributes every LogRecord has; anything else arrived through extra= and becomes a field.
-STANDARD_FIELDS = set(vars(logging.makeLogRecord({}))) | {"message", "asctime"}
+# uvicorn also adds color_message, a copy of the message with terminal colours.
+SKIPPED_FIELDS = set(vars(logging.makeLogRecord({}))) | {"message", "asctime", "color_message"}
 
 
 class JsonFormatter(logging.Formatter):
@@ -28,7 +29,7 @@ class JsonFormatter(logging.Formatter):
             "replica": REPLICA,
             "message": record.getMessage(),
         }
-        entry.update({key: value for key, value in vars(record).items() if key not in STANDARD_FIELDS})
+        entry.update({key: value for key, value in vars(record).items() if key not in SKIPPED_FIELDS})
         if record.exc_info:
             entry["error"] = self.formatException(record.exc_info)
         return json.dumps(entry, default=str)
