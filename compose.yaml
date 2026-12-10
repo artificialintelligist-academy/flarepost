@@ -1,4 +1,4 @@
-# Flarepost, PostgreSQL, Redis and Keycloak, described in one file.
+# Flarepost, PostgreSQL, Redis, Keycloak and Jaeger, described in one file.
 name: flarepost
 
 services:
@@ -48,6 +48,8 @@ services:
       FLAREPOST_OAUTH_ISSUER: http://127.0.0.1:8080/realms/flarepost
       FLAREPOST_OAUTH_RESOURCE: http://127.0.0.1:8000/mcp
       FLAREPOST_OAUTH_JWKS_URL: http://keycloak:8080/realms/flarepost/protocol/openid-connect/certs
+      # The spans the SDK creates for every message leave over OTLP/HTTP.
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
     # The server copes if Redis or PostgreSQL go away later; waiting here only
     # avoids failed first requests while everything starts.
     depends_on:
@@ -80,6 +82,15 @@ services:
       - ./keycloak:/opt/keycloak/data/import:ro
     ports:
       - "127.0.0.1:8080:8080"
+
+  jaeger:
+    # Receives traces over OTLP and shows them at http://127.0.0.1:16686.
+    # It keeps them in memory, which is enough to develop with.
+    image: jaegertracing/jaeger:2.23.0
+    ports:
+      - "127.0.0.1:16686:16686"
+      # OTLP over HTTP, for the copilot and the Game Day running on this machine.
+      - "127.0.0.1:4318:4318"
 
 volumes:
   postgres:

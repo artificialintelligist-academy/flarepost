@@ -9,6 +9,7 @@ from datetime import datetime
 import anyio
 from mcp import Client
 
+from flarepost import telemetry
 from flarepost.remote import monitor_options, remote
 
 DEFAULT_URL = "http://127.0.0.1:8000/mcp"
@@ -31,6 +32,9 @@ def main() -> None:
     # The MCP client talks HTTP through the httpx2 logger, which logs every
     # request at INFO. One poll every two seconds would bury the timeline.
     logging.getLogger("httpx2").setLevel(logging.WARNING)
+    # Each request is its own trace: one span for a whole Game Day would hold
+    # hundreds of polls and be impossible to read.
+    telemetry.configure("flarepost-gameday")
     parser = argparse.ArgumentParser(description="Replay a scripted checkout outage on a running Flarepost.")
     parser.add_argument(
         "--interval", type=float, default=30, help="seconds between signals (default: 30)"

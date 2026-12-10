@@ -11,7 +11,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
 from mcp.server import MCPServer
 
-from flarepost import authz, oauth, server
+from flarepost import audit, authz, oauth, server
+from flarepost.audit import AuditLog
 from flarepost.oauth import JwtVerifier, OAuthConfig, oauth_config, resource_metadata_url
 
 pytestmark = pytest.mark.anyio
@@ -81,13 +82,13 @@ async def verify(token: str):
 async def call(
     token: str | None, method: str = "POST", path: str = "/mcp", body: dict | bytes | None = None
 ) -> httpx.Response:
-    """Talk to a Flarepost app with all its tools that checks tokens with Keycloak's published key."""
+    """Talk to a Flarepost app with all its tools, its layers in the same order as in production."""
     transport, _ = keycloak_publishes([public_jwk(KEYCLOAK_KEY, KID)])
     verifier = JwtVerifier(CONFIG, transport)
     flarepost = MCPServer("Flarepost", **server.oauth_options(verifier))
     for module in server.TOOL_MODULES:
         module.register(flarepost)
-    app = server.with_tool_scopes(flarepost.streamable_http_app(), verifier)
+    app = AuditLog(server.with_tool_scopes(flarepost.streamable_http_app(), verifier), verifier)
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     content = json.dumps(body).encode() if isinstance(body, dict) else body
     if content is not None:
@@ -252,9 +253,26 @@ async def test_a_forged_token_never_reaches_the_scope_check():
 
 
 async def test_a_huge_body_is_refused():
-    response = await call(sign(claims()), body=b"x" * (authz.MAX_BODY + 1))
+    response = await call(sign(claims()), body=b"x" * (audit.MAX_BODY + 1))
 
     assert response.status_code == 413
+
+
+async def test_the_scope_check_refuses_to_run_without_the_audit_layer():
+    async def never_reached(scope, receive, send):
+        raise AssertionError("the request got past the scope check")
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        pass
+
+    layer = authz.RequireToolScopes(never_reached, JwtVerifier(CONFIG), server.TOOL_SCOPES)
+    scope = {"type": "http", "method": "POST", "path": "/mcp", "headers": []}
+
+    with pytest.raises(RuntimeError, match="inside AuditLog"):
+        await layer(scope, receive, send)
 
 
 def test_oauth_and_the_shared_token_never_run_together(monkeypatch):

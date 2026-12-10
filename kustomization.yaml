@@ -8,6 +8,7 @@ resources:
   - k8s/postgres.yaml
   - k8s/redis.yaml
   - k8s/keycloak.yaml
+  - k8s/jaeger.yaml
   - k8s/flarepost.yaml
 configMapGenerator:
   - name: keycloak-realm

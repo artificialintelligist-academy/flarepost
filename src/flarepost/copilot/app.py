@@ -10,15 +10,18 @@ import anyio
 from anthropic import AsyncAnthropic
 from mcp import Client, MCPError, StdioServerParameters
 from mcp.types import TextResourceContents
+from opentelemetry import trace
 
+from flarepost import telemetry
 from flarepost.copilot.agent import GITHUB_NOTE, SYSTEM, Attach, ask, toolbox
 from flarepost.copilot.elicitation import ask_in_terminal
 from flarepost.remote import remote
 
 # Over stdio the server only inherits a minimal allow-list of variables,
 # so anything Flarepost needs has to be passed on explicitly. The Anthropic
-# key is not on the list: only the copilot talks to the LLM.
-PASSTHROUGH_ENV = ("FLAREPOST_DB", "FLAREPOST_SLACK_WEBHOOK_URL")
+# key is not on the list: only the copilot talks to the LLM. The OTLP endpoint
+# is, so a server started over stdio sends its spans to the same backend.
+PASSTHROUGH_ENV = ("FLAREPOST_DB", "FLAREPOST_SLACK_WEBHOOK_URL", telemetry.ENDPOINT_ENV)
 # Set it to a running server's endpoint, e.g. http://127.0.0.1:8000/mcp.
 FLAREPOST_URL_ENV = "FLAREPOST_URL"
 
@@ -28,6 +31,9 @@ GITHUB_OWNER = os.environ.get("FLAREPOST_GITHUB_OWNER", "artificialintelligist-a
 GITHUB_IMAGE = "ghcr.io/github/github-mcp-server:v2.2.0"
 
 RUNBOOK_URI = "flarepost://runbooks/{service}"
+
+AGENT_NAME = "flarepost-copilot"
+TRACER = trace.get_tracer("flarepost.copilot")
 
 
 def server_parameters() -> StdioServerParameters:
@@ -121,6 +127,19 @@ def runbook_attacher(flarepost: Client) -> Attach:
 
 
 async def run(question: str | None) -> None:
+    """One trace per run, named as the OpenTelemetry GenAI conventions name an agent invocation.
+
+    The span is opened before the clients connect, so every MCP request they
+    send, to Flarepost or to GitHub, becomes its child and carries it in _meta.
+    """
+    with TRACER.start_as_current_span(
+        f"invoke_agent {AGENT_NAME}",
+        attributes={"gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": AGENT_NAME},
+    ):
+        await _answer(question)
+
+
+async def _answer(question: str | None) -> None:
     async with AsyncExitStack() as stack:
         flarepost = await stack.enter_async_context(
             Client(flarepost_server(), elicitation_callback=ask_in_terminal)
@@ -145,6 +164,7 @@ def main() -> None:
     # Importing Flarepost sets up the SDK's logging at INFO, and the Anthropic SDK
     # logs every HTTP request through the httpx2 logger. Keep only warnings.
     logging.getLogger("httpx2").setLevel(logging.WARNING)
+    telemetry.configure(AGENT_NAME)
     parser = argparse.ArgumentParser(description="The Flarepost on-call copilot.")
     parser.add_argument("question", nargs="?", help="a question for the copilot; omit it for a report")
     args = parser.parse_args()

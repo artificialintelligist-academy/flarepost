@@ -71,6 +71,16 @@ spec:
               value: http://127.0.0.1:8000/mcp
             - name: FLAREPOST_OAUTH_JWKS_URL
               value: http://keycloak:8080/realms/flarepost/protocol/openid-connect/certs
+            # Spans leave over OTLP/HTTP, each tagged with the pod that served it,
+            # the same name the logs show as "replica".
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: k8s.pod.name=$(POD_NAME)
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://jaeger:4318
           # uvicorn opens the port only after the app has started, so an open port means ready.
           readinessProbe:
             tcpSocket:
