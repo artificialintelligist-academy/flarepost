@@ -221,3 +221,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Kubernetes secrets, copied from the .example files
+k8s/secrets/*.env

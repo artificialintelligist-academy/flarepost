@@ -1,0 +1,25 @@
+# Flarepost on Kubernetes. "kubectl apply -k ." does what "docker compose up" does.
+# It lives at the root so it can read the realm in keycloak/, which compose uses too.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: flarepost
+resources:
+  - k8s/namespace.yaml
+  - k8s/redis.yaml
+  - k8s/keycloak.yaml
+  - k8s/flarepost.yaml
+configMapGenerator:
+  - name: keycloak-realm
+    files:
+      - keycloak/flarepost-realm.json
+# One Secret per component: each pod sees only its own values.
+secretGenerator:
+  - name: flarepost
+    envs:
+      - k8s/secrets/flarepost.env
+  - name: keycloak
+    envs:
+      - k8s/secrets/keycloak.env
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: flarepost
