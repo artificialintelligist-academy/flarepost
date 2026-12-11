@@ -4,6 +4,7 @@ import argparse
 import hmac
 import os
 from contextlib import asynccontextmanager
+from importlib.metadata import version as package_version
 
 import anyio
 import uvicorn
@@ -110,6 +111,9 @@ async def lifespan(server: MCPServer):
 
 mcp = MCPServer(
     "Flarepost",
+    # Clients see it in serverInfo. It comes from the installed package, so
+    # pyproject.toml stays the only place the version is written.
+    version=package_version("flarepost"),
     cache_hints={
         # These lists only change when we deploy and are the same for every
         # user, so clients may reuse them for five minutes. Every user sees

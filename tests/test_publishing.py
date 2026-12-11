@@ -1,8 +1,9 @@
 """Nothing leaves for Slack until the user confirms the exact text in a dialog."""
 
 import pytest
-from mcp import Client
+from mcp import Client, MCPError
 from mcp.types import ElicitResult
+from mcp_types import MISSING_REQUIRED_CLIENT_CAPABILITY
 
 from flarepost.integrations import slack
 from flarepost.server import mcp
@@ -76,13 +77,14 @@ async def test_a_refusal_posts_nothing_and_is_not_an_error(sent: list[str], acti
     assert entries == ["Incident opened as sev2"]
 
 
-async def test_without_a_dialog_nothing_is_posted(client: Client, sent: list[str]):
+async def test_a_client_that_cannot_ask_gets_the_spec_error_and_nothing_is_posted(client: Client, sent: list[str]):
     incident_id = await create(client)
 
-    result = await post(client, incident_id)
+    with pytest.raises(MCPError) as refused:
+        await post(client, incident_id)
 
-    assert result.is_error
-    assert "Nothing was posted" in result.content[0].text
+    assert refused.value.error.code == MISSING_REQUIRED_CLIENT_CAPABILITY
+    assert "elicitation" in refused.value.error.data["requiredCapabilities"]
     assert sent == []
 
 

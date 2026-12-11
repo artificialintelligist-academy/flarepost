@@ -1,8 +1,9 @@
 """Resolving always needs the user: they confirm the model's summary, correct it or write it."""
 
 import pytest
-from mcp import Client
+from mcp import Client, MCPError
 from mcp.types import ElicitResult
+from mcp_types import MISSING_REQUIRED_CLIENT_CAPABILITY
 
 from flarepost.server import mcp
 
@@ -102,14 +103,15 @@ async def test_a_refusal_leaves_the_incident_open_and_is_not_an_error(action: st
     assert incident["status"] == "open"
 
 
-async def test_without_elicitation_nothing_is_resolved(client: Client):
+async def test_a_client_that_cannot_ask_gets_the_spec_error_and_nothing_is_resolved(client: Client):
     incident_id = await create(client)
 
-    result = await client.call_tool("resolve_incident", {"incident_id": incident_id, "summary": PROPOSAL})
+    with pytest.raises(MCPError) as refused:
+        await client.call_tool("resolve_incident", {"incident_id": incident_id, "summary": PROPOSAL})
     incident = (await client.call_tool("get_incident", {"incident_id": incident_id})).structured_content
 
-    assert result.is_error
-    assert "cannot show one" in result.content[0].text
+    assert refused.value.error.code == MISSING_REQUIRED_CLIENT_CAPABILITY
+    assert "elicitation" in refused.value.error.data["requiredCapabilities"]
     assert incident["status"] == "open"
 
 

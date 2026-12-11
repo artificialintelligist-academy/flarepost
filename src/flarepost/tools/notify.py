@@ -19,17 +19,11 @@ from flarepost.integrations import slack
 from flarepost.resources.incidents import notify_timeline_changed
 from flarepost.schemas import DraftId, IncidentId, SlackText
 from flarepost.scopes import SLACK_POST
-from flarepost.tools.incidents import ADDS, CHANGES, ELICITATION, NO_ANSWER
+from flarepost.tools.incidents import ADDS, CHANGES, NO_ANSWER
 
 DRAFT_TTL = timedelta(hours=1)
 # Slack accepts about one incoming webhook message per second.
 SLACK_INTERVAL_SECONDS = 1.0
-# A flag the model could set would not protect anything: a poisoned runbook
-# could tell it to set it. Only a dialog the user answers counts.
-NO_ELICITATION = (
-    "Posting to Slack needs the user's confirmation in a dialog, and this client cannot "
-    "show one. Nothing was posted. Give the user the text so they can post it themselves."
-)
 # Posting adds a message outside Flarepost and cannot be taken back.
 POSTS = ToolAnnotations(
     read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=True
@@ -57,8 +51,13 @@ def current_user() -> str | None:
 
 
 def ask_before_posting(ctx: Context, incident: Incident, message: str) -> Elicit[Publication]:
-    """Show the user the exact text that would be posted, or refuse if they cannot be asked."""
-    _require_elicitation(ctx)
+    """Show the user the exact text that would be posted.
+
+    A flag the model could set would not protect anything: a poisoned runbook
+    could tell it to set it. Only a dialog the user answers counts. If the
+    client cannot show a form, the SDK answers -32021 naming the capability it
+    needs, as the spec requires, and nothing is posted.
+    """
     return Elicit(
         f'Post this to Slack about incident #{incident.id} "{incident.title}"?\n\n{message}',
         Publication,
@@ -110,7 +109,6 @@ async def ask_to_post_digest(ctx: Context) -> Publication | Elicit[Publication]:
     pending = _pending()
     if not pending:
         return Publication(confirm=True)  # nothing would be posted, nothing to confirm
-    _require_elicitation(ctx)
     lines = "\n".join(f"#{incident.id} [{incident.severity}] {incident.title}" for incident in pending)
     return Elicit(
         f"Post the daily digest to Slack? It sends one message for each of these "
@@ -220,11 +218,6 @@ def discard_status_update(draft_id: DraftId) -> StatusUpdateDraft:
         draft = _live_draft(conn, draft_id, user)
         storage.delete_draft(conn, draft_id, user)
     return draft
-
-
-def _require_elicitation(ctx: Context) -> None:
-    if not ctx.session.check_client_capability(ELICITATION):
-        raise ToolError(NO_ELICITATION)
 
 
 def _pending() -> list[Incident]:

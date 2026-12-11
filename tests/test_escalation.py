@@ -1,8 +1,9 @@
 """Escalating to sev1 needs the user's confirmation in a dialog; without one nothing changes."""
 
 import pytest
-from mcp import Client
+from mcp import Client, MCPError
 from mcp.types import ElicitResult
+from mcp_types import MISSING_REQUIRED_CLIENT_CAPABILITY
 
 from flarepost.server import mcp
 
@@ -86,14 +87,15 @@ async def test_a_refusal_changes_nothing_and_is_not_an_error(action: str, confir
     assert (incident["severity"], incident["status"]) == ("sev3", "open")
 
 
-async def test_without_elicitation_nothing_is_escalated(client: Client):
+async def test_a_client_that_cannot_ask_gets_the_spec_error_and_nothing_is_escalated(client: Client):
     incident_id = await create(client)
 
-    result = await escalate(client, incident_id, status="investigating")
+    with pytest.raises(MCPError) as refused:
+        await escalate(client, incident_id, status="investigating")
     incident = (await client.call_tool("get_incident", {"incident_id": incident_id})).structured_content
 
-    assert result.is_error
-    assert "cannot show one" in result.content[0].text
+    assert refused.value.error.code == MISSING_REQUIRED_CLIENT_CAPABILITY
+    assert "elicitation" in refused.value.error.data["requiredCapabilities"]
     assert (incident["severity"], incident["status"]) == ("sev3", "open")
 
 
