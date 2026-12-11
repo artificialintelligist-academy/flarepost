@@ -10,7 +10,7 @@ import uvicorn
 from mcp.server import CacheHint, MCPServer
 from mcp.server.mcpserver import RequestStateSecurity
 
-from flarepost import completions, logs, telemetry
+from flarepost import completions, logs, ratelimit, telemetry
 from flarepost.audit import AuditLog
 from flarepost.authz import RequireToolScopes
 from flarepost.events import RedisSubscriptionBus
@@ -66,6 +66,19 @@ def oauth_options(verifier: JwtVerifier | None) -> dict:
 def with_tool_scopes(app, verifier: JwtVerifier | None):
     """With OAuth, every tools/call also needs the scope of its tool. The same verifier checks both."""
     return app if verifier is None else RequireToolScopes(app, verifier, TOOL_SCOPES)
+
+
+def with_rate_limit(app):
+    """With OAuth and Redis, each user's client has its own pace for tools/call, shared by every replica.
+
+    It needs both: the token says whose bucket it is, and Redis keeps one
+    bucket for all the replicas. A local server, over stdio or with the shared
+    token, has a single user and no limit.
+    """
+    url = os.environ.get(REDIS_URL_ENV)
+    if VERIFIER is None or not url:
+        return app
+    return ratelimit.RateLimit(app, ratelimit.from_environment(url))
 
 
 def observe() -> None:
@@ -156,18 +169,18 @@ def http_app():
 
     That makes it the entry point of every server process over HTTP, so this is
     where logs and traces are set up. With OAuth, the SDK checks every token
-    Keycloak signed and each tool call needs its tool's scope. Without it, the
-    shared FLAREPOST_TOKEN of a local server, which allows every tool, or
-    nothing. Never both: a server that accepted a shared secret next to OAuth
-    would have a back door. The audit layer wraps them all, so refused
-    requests are recorded too.
+    Keycloak signed, each user's client keeps to its pace, and each tool call
+    needs its tool's scope. Without it, the shared FLAREPOST_TOKEN of a local
+    server, which allows every tool, or nothing. Never both: a server that
+    accepted a shared secret next to OAuth would have a back door. The audit
+    layer wraps them all, so refused requests are recorded too.
     """
     observe()
     token = os.environ.get(TOKEN_ENV)
     if token and VERIFIER is not None:
         raise RuntimeError(f"Use OAuth or {TOKEN_ENV}, not both. Unset {TOKEN_ENV} to use OAuth.")
     app = mcp.streamable_http_app()
-    inner = RequireToken(app, token) if token else with_tool_scopes(app, VERIFIER)
+    inner = RequireToken(app, token) if token else with_rate_limit(with_tool_scopes(app, VERIFIER))
     return AuditLog(inner, VERIFIER, shared_token=bool(token))
 
 
