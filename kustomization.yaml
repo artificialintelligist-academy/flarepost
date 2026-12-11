@@ -10,10 +10,15 @@ resources:
   - k8s/keycloak.yaml
   - k8s/jaeger.yaml
   - k8s/flarepost.yaml
+  - k8s/haproxy.yaml
 configMapGenerator:
   - name: keycloak-realm
     files:
       - keycloak/flarepost-realm.json
+  # A change to haproxy.cfg gives the ConfigMap a new name, so HAProxy restarts with it.
+  - name: haproxy-config
+    files:
+      - k8s/haproxy.cfg
 # One Secret per component: each pod sees only its own values.
 secretGenerator:
   - name: flarepost
