@@ -1,0 +1,65 @@
+# Checks of the official MCP conformance suite that Flarepost is expected to fail,
+# for MCP 2026-07-28 (@modelcontextprotocol/conformance 0.2.0-alpha.12).
+#
+# Every entry below needs a fixture from the suite's reference server: a tool,
+# prompt or resource named test_* or test://... Flarepost is an incident server,
+# not a reference server, so it does not have them. The rule each check is about
+# is covered by Flarepost's own tests where it applies to Flarepost.
+#
+# The suite is strict both ways: a check that fails, or warns, and is not listed
+# here fails CI, and a check listed here that passes fails CI too, so this list
+# cannot hide a regression or go stale.
+server:
+  # Needs the diagnostic tool test_missing_capability. The rule itself (-32021
+  # with HTTP 400 when the client did not declare a capability the request needs)
+  # is tested on resolve_incident, update_incident, post_to_slack and
+  # post_incident_digest, for a client without form elicitation.
+  - server-stateless:sep-2575-server-rejects-undeclared-capability
+  - server-stateless:sep-2575-missing-capability-http-400
+
+  # Warnings (SHOULD). They need the fixture tools test_trigger_tool_change and
+  # test_trigger_prompt_change, which change the lists while a stream listens.
+  # Flarepost's lists only change when it is deployed.
+  - server-stateless:sep-2575-server-sends-tools-list-changed-on-subscription
+  - server-stateless:sep-2575-server-sends-prompts-list-changed-on-subscription
+
+  # Need the fixture tools that return image, audio, embedded resources or progress.
+  - tools-call-image:tools-call-image
+  - tools-call-audio:tools-call-audio
+  - tools-call-embedded-resource:tools-call-embedded-resource
+  - tools-call-mixed-content:tools-call-mixed-content
+  - tools-call-with-progress:tools-call-with-progress
+
+  # Need the fixture resources test://static-text, test://static-binary and test://template/{id}/data.
+  - resources-read-text:resources-read-text
+  - resources-read-binary:resources-read-binary
+  - resources-templates-read:resources-templates-read
+
+  # Need the fixture prompts test_simple_prompt, test_prompt_with_arguments and the rest.
+  - prompts-get-simple:prompts-get-simple
+  - prompts-get-with-args:prompts-get-with-args
+  - prompts-get-embedded-resource:prompts-get-embedded-resource
+  - prompts-get-with-image:prompts-get-with-image
+
+  # Need fixture tools and a fixture prompt that ask for input with MRTR. Flarepost's
+  # own MRTR (confirmations through elicitation, requestState sealed with a shared
+  # key) is tested in test_resolve, test_escalation, test_publishing and test_digest.
+  - input-required-result-basic-elicitation:sep-2322-elicitation-incomplete
+  - input-required-result-basic-sampling:sep-2322-sampling-incomplete
+  - input-required-result-basic-list-roots:sep-2322-list-roots-incomplete
+  - input-required-result-request-state:sep-2322-request-state-incomplete
+  - input-required-result-multiple-input-requests:sep-2322-multiple-inputs-incomplete
+  - input-required-result-multi-round:sep-2322-multi-round-r1
+  - input-required-result-result-type:sep-2322-result-type-included
+  - input-required-result-tampered-state:sep-2322-reject-tampered-state
+  - input-required-result-capability-check:sep-2322-respect-client-capabilities
+  # Warning (SHOULD), same fixture tool.
+  - input-required-result-missing-input-response:sep-2322-missing-response-rerequests
+  # Warning (SHOULD), same fixture tool. With Flarepost's own resolve_incident, a
+  # null inputResponses gets the confirmation asked again (input_required), so
+  # nothing is ever resolved without the user's answer.
+  - input-required-result-validate-input:sep-2322-error-on-protocol-error
+  # This one also shows an SDK bug: an unknown prompt gets -32603 instead of
+  # -32602. It is tracked in tests/test_upstream.py, which will fail CI once
+  # the SDK fixes it.
+  - input-required-result-non-tool-request:sep-2322-non-tool-incomplete
