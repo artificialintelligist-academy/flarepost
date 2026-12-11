@@ -2,11 +2,14 @@
 
 import hashlib
 import json
+import logging
 import os
 import time
 import webbrowser
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -18,11 +21,16 @@ from mcp.client.auth.extensions.client_credentials import PrivateKeyJWTOAuthProv
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
 
+logger = logging.getLogger(__name__)
+
 TOKEN_ENV = "FLAREPOST_TOKEN"
 # Connecting, sending or waiting for a free connection should never take more
 # than 30 seconds. A response can stay open much longer while a tool runs and
 # reports progress, so reading may take up to 5 minutes.
 TIMEOUT = httpx2.Timeout(30, read=300)
+# When Flarepost answers 429, wait as long as it asks and try once more, but only
+# for a short wait: a longer one means stop, and the error reaches the caller.
+MAX_RETRY_AFTER = 10
 
 # The copilot's Client ID Metadata Document. Its URL is the copilot's client_id.
 CLIENT_METADATA_URL = "https://artificialintelligist-academy.github.io/flarepost/oauth/flarepost-copilot.json"
@@ -56,9 +64,11 @@ async def remote(url: str, options: dict | None = None) -> AsyncIterator[tuple]:
     """A transport for Client that reaches Flarepost at url, as a person unless options say otherwise.
 
     We create the HTTP client, so we close it: the SDK only closes the clients it creates.
+    Its transport waits and tries once more when the server answers 429.
     """
     options = http_options(url) if options is None else options
-    async with httpx2.AsyncClient(timeout=TIMEOUT, **options) as http:
+    transport = RespectRetryAfter(httpx2.AsyncHTTPTransport())
+    async with httpx2.AsyncClient(timeout=TIMEOUT, transport=transport, **options) as http:
         async with streamable_http_client(url, http_client=http) as streams:
             yield streams
 
@@ -265,3 +275,50 @@ def check_authorization_url(url: str) -> None:
     if parsed.scheme == "https" or (parsed.scheme == "http" and parsed.hostname in LOOPBACK):
         return
     raise RuntimeError(f"Refusing to open a login page that is not https: {parsed.scheme}://{parsed.hostname}")
+
+
+class RespectRetryAfter(httpx2.AsyncBaseTransport):
+    """Wait as long as the server asks and try once more when it answers 429 Too Many Requests.
+
+    A 429 means the request was not run, so sending it again is safe, even for a
+    tool that changes something. It sits below authentication, so the retry
+    carries the same token. Only one retry and only a short wait: beyond that,
+    or without Retry-After, the 429 reaches the caller as it is.
+    """
+
+    def __init__(self, transport: httpx2.AsyncBaseTransport, max_wait: float = MAX_RETRY_AFTER):
+        self.transport = transport
+        self.max_wait = max_wait
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        # Keep the body in memory, so it can be sent a second time.
+        await request.aread()
+        response = await self.transport.handle_async_request(request)
+        if response.status_code != 429:
+            return response
+        wait = retry_after(response.headers.get("retry-after"))
+        if wait is None or wait > self.max_wait:
+            return response
+        await response.aclose()
+        logger.warning("Flarepost asked to slow down, trying again in %.0f s", wait)
+        await anyio.sleep(wait)
+        return await self.transport.handle_async_request(request)
+
+    async def aclose(self) -> None:
+        await self.transport.aclose()
+
+
+def retry_after(value: str | None) -> float | None:
+    """Seconds to wait from a Retry-After header: a number of seconds or an HTTP date (RFC 9110)."""
+    if not value:
+        return None
+    value = value.strip()
+    if value.isdigit():
+        return float(value)
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        return None
+    return max(0.0, (when - datetime.now(UTC)).total_seconds())
