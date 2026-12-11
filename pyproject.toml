@@ -1,6 +1,6 @@
 [project]
 name = "flarepost"
-version = "0.1.0"
+version = "0.2.0"
 description = "An MCP server for incident response: incidents, timelines, runbooks and Slack updates."
 readme = "README.md"
 license = "MIT"
