@@ -242,6 +242,16 @@ def list_incidents(
     return [_to_incident(row) for row in conn.execute(query, params)]
 
 
+def unresolved_incidents(conn: Database) -> list[Incident]:
+    """Every incident that is not resolved yet, oldest first.
+
+    The one place that says which incidents still need attention: the daily
+    digest posts them and the incident board shows them.
+    """
+    rows = conn.execute("SELECT * FROM incidents WHERE status <> ? ORDER BY id", (Status.RESOLVED,))
+    return [_to_incident(row) for row in rows]
+
+
 def incident_ids_starting_with(
     conn: Database, prefix: str, limit: int
 ) -> tuple[list[int], int]:

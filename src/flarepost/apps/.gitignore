@@ -1,0 +1,2 @@
+# Built from ui/ with "npm --prefix ui run build". It is generated, so it is not kept in git.
+board.html

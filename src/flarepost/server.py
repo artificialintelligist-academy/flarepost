@@ -12,6 +12,7 @@ from mcp.server import CacheHint, MCPServer
 from mcp.server.mcpserver import RequestStateSecurity
 
 from flarepost import completions, logs, ratelimit, telemetry
+from flarepost.apps import board
 from flarepost.audit import AuditLog
 from flarepost.authz import RequireToolScopes
 from flarepost.events import RedisSubscriptionBus
@@ -51,17 +52,19 @@ def subscription_bus() -> RedisSubscriptionBus | None:
 
 
 def oauth_options(verifier: JwtVerifier | None) -> dict:
-    """With OAuth settings, the SDK requires a token on every HTTP request and publishes its metadata.
-
-    The server also advertises that machines may connect with client credentials.
-    """
+    """With OAuth settings, the SDK requires a token on every HTTP request and publishes its metadata."""
     if verifier is None:
         return {}
-    return {
-        "auth": auth_settings(verifier.config),
-        "token_verifier": verifier,
-        "extensions": [ClientCredentials()],
-    }
+    return {"auth": auth_settings(verifier.config), "token_verifier": verifier}
+
+
+def extensions(verifier: JwtVerifier | None) -> list:
+    """The extensions the server advertises: the incident board always, client credentials with OAuth.
+
+    With OAuth the server also tells clients that machines may connect with
+    client credentials.
+    """
+    return [board.apps, ClientCredentials()] if verifier is not None else [board.apps]
 
 
 def with_tool_scopes(app, verifier: JwtVerifier | None):
@@ -128,6 +131,7 @@ mcp = MCPServer(
     request_state_security=request_state_security(),
     subscriptions=BUS,
     lifespan=lifespan,
+    extensions=extensions(VERIFIER),
     **oauth_options(VERIFIER),
 )
 
@@ -138,7 +142,8 @@ incident_resources.register(mcp)
 postmortem.register(mcp)
 completions.register(mcp)
 
-TOOL_SCOPES = {tool.__name__: scope for module in TOOL_MODULES for tool, _, scope in module.TOOLS}
+# The board's tools are registered by its extension, but they need their scope like every other tool.
+TOOL_SCOPES = {tool.__name__: scope for module in (*TOOL_MODULES, board) for tool, _, scope in module.TOOLS}
 
 
 class RequireToken:

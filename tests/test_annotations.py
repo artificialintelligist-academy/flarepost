@@ -16,7 +16,13 @@ async def test_every_tool_declares_its_hints(client: Client):
 
 async def test_only_the_reading_tools_are_read_only(client: Client):
     read_only = {name for name, annotations in (await hints(client)).items() if annotations.read_only_hint}
-    assert read_only == {"get_incident", "list_incidents", "get_timeline"}
+    assert read_only == {
+        "get_incident",
+        "list_incidents",
+        "get_timeline",
+        "show_incident_board",
+        "get_incident_board",
+    }
 
 
 async def test_only_the_slack_tools_reach_the_outside_world(client: Client):

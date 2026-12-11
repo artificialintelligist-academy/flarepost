@@ -1,0 +1,1 @@
+"""MCP Apps: tools that bring their own interface, rendered by hosts that support them."""

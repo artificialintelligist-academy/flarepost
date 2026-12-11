@@ -19,7 +19,14 @@ async def test_every_tool_the_server_lists_declares_a_scope(client: Client):
 
 
 def test_reading_needs_only_the_base_scope():
-    assert tools_needing(INCIDENTS_READ) == {"get_incident", "list_incidents", "get_timeline"}
+    # The board refreshes itself through get_incident_board, so it needs only reading too.
+    assert tools_needing(INCIDENTS_READ) == {
+        "get_incident",
+        "list_incidents",
+        "get_timeline",
+        "show_incident_board",
+        "get_incident_board",
+    }
 
 
 def test_changing_incidents_needs_incidents_write():

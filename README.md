@@ -2,7 +2,7 @@
 
 <!-- mcp-name: io.github.artificialintelligist-academy/flarepost -->
 
-Flarepost is an MCP server for incident response. It lets an AI assistant open and track incidents, keep their timeline, read the team's runbooks and post updates to Slack. It asks the user before anything is resolved, escalated or posted.
+Flarepost is an MCP server for incident response. It lets an AI assistant open and track incidents, keep their timeline, read the team's runbooks and post updates to Slack. It asks the user before anything is resolved, escalated or posted. In hosts that support MCP Apps, such as Claude, it also shows a live board of the incidents that are not resolved yet.
 
 ## Run it
 
@@ -63,7 +63,10 @@ To post to Slack, give the server an incoming webhook in an `env` block next to 
 | Tool | `revise_status_update` | Replace the text of a draft |
 | Tool | `publish_status_update` | Post a reviewed draft to Slack |
 | Tool | `discard_status_update` | Throw a draft away |
+| Tool | `show_incident_board` | Show the unresolved incidents, worst first, as a live board in hosts with MCP Apps and as text everywhere else |
+| Tool (app only) | `get_incident_board` | What the board calls every few seconds to refresh itself; hosts keep it from the model |
 | Resource | `flarepost://runbooks/{service}` | Runbooks for `auth-service`, `checkout-api` and `payments-api` |
+| Resource | `ui://flarepost/board.html` | The incident board, an MCP App |
 | Resource template | `flarepost://incidents/{incident_id}` | One incident |
 | Resource template | `flarepost://incidents/{incident_id}/timeline` | Its timeline |
 | Prompt | `write_postmortem` | Draft a blameless postmortem from an incident, its timeline and its runbook |
@@ -85,7 +88,11 @@ The confirmations use form elicitation. A client that cannot show one gets the s
 
 ## Development
 
+You need [uv](https://docs.astral.sh/uv/) and Node.js 20 or later. The incident board lives in `ui/` and is built into the Python package, so build it once before running the server or the tests, and again after changing it:
+
 ```bash
+npm --prefix ui ci
+npm --prefix ui run build
 uv sync
 uv run pytest
 ```

@@ -6,3 +6,6 @@ k8s/secrets
 dist
 .pytest_cache
 **/__pycache__
+# The board is built inside the image, never copied from a local build.
+ui/node_modules
+src/flarepost/apps/board.html

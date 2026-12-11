@@ -47,6 +47,8 @@ async def test_exposes_all_tools(client: Client):
         "revise_status_update",
         "publish_status_update",
         "discard_status_update",
+        "show_incident_board",
+        "get_incident_board",
     }
 
 
