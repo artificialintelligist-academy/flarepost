@@ -1,3 +1,13 @@
+# Board stage: Node builds the incident board into a single HTML file.
+FROM node:24-trixie-slim AS board
+WORKDIR /ui
+# Dependencies first, in their own layer, so changing the board does not reinstall them.
+COPY ui/package.json ui/package-lock.json ./
+RUN npm ci
+COPY ui/ ./
+# Vite writes it to ../src/flarepost/apps, which here is /src/flarepost/apps.
+RUN npm run build
+
 # Build stage: uv installs Flarepost and its locked dependencies into /app/.venv.
 FROM python:3.13-slim-trixie AS builder
 COPY --from=ghcr.io/astral-sh/uv:0.13.6 /uv /uvx /bin/
@@ -13,8 +23,9 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
     uv sync --locked --no-install-project --no-dev --no-editable
 
-# Then Flarepost itself, installed as a package so the image needs no source code.
+# Then Flarepost itself, with the board built above, installed as a package so the image needs no source code.
 COPY . /app
+COPY --from=board /src/flarepost/apps/board.html /app/src/flarepost/apps/board.html
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-editable
 

@@ -24,6 +24,10 @@ jobs:
         with:
           version: "0.13.6"
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+
       - name: Check the tag, pyproject.toml and server.json name the same version
         run: |
           tag="${GITHUB_REF_NAME#v}"
@@ -35,10 +39,15 @@ jobs:
             exit 1
           fi
 
+      - name: Build the incident board
+        run: |
+          npm --prefix ui ci
+          npm --prefix ui run build
+
       - name: Build
         run: uv build
 
-      - name: Check the wheel runs and serves its runbooks
+      - name: Check the wheel runs and serves its runbooks and its board
         env:
           FLAREPOST_DB: ${{ runner.temp }}/flarepost-smoke.db
         run: |
@@ -54,8 +63,10 @@ jobs:
               async with Client(mcp) as client:
                   runbook = await client.read_resource("flarepost://runbooks/payments-api")
                   assert runbook.contents[0].text.strip(), "the payments-api runbook is empty"
+                  board = await client.read_resource("ui://flarepost/board.html")
+                  assert "<title>Flarepost incident board</title>" in board.contents[0].text, "the board is missing"
                   tools = (await client.list_tools()).tools
-                  print(f"{len(tools)} tools, runbooks readable")
+                  print(f"{len(tools)} tools, runbooks and board readable")
 
 
           asyncio.run(main())
