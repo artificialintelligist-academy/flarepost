@@ -1,0 +1,115 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  MCP_PUBLISHER_VERSION: v1.8.1
+
+jobs:
+  build:
+    name: Build and check the package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.6"
+
+      - name: Check the tag, pyproject.toml and server.json name the same version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          project="$(uv version --short)"
+          server="$(jq -r '.version' server.json)"
+          package="$(jq -r '.packages[0].version' server.json)"
+          if [ "$tag" != "$project" ] || [ "$tag" != "$server" ] || [ "$tag" != "$package" ]; then
+            echo "Tag $GITHUB_REF_NAME, pyproject.toml $project and server.json $server / $package must name the same version" >&2
+            exit 1
+          fi
+
+      - name: Build
+        run: uv build
+
+      - name: Check the wheel runs and serves its runbooks
+        env:
+          FLAREPOST_DB: ${{ runner.temp }}/flarepost-smoke.db
+        run: |
+          uv run --isolated --no-project --with dist/flarepost-*.whl python - <<'EOF'
+          import asyncio
+
+          from mcp import Client
+
+          from flarepost.server import mcp
+
+
+          async def main():
+              async with Client(mcp) as client:
+                  runbook = await client.read_resource("flarepost://runbooks/payments-api")
+                  assert runbook.contents[0].text.strip(), "the payments-api runbook is empty"
+                  tools = (await client.list_tools()).tools
+                  print(f"{len(tools)} tools, runbooks readable")
+
+
+          asyncio.run(main())
+          EOF
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+
+  pypi:
+    name: Publish to PyPI
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/flarepost/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.6"
+
+      - name: Publish with Trusted Publishing
+        run: uv publish --trusted-publishing always
+
+  registry:
+    name: Publish to the MCP Registry
+    needs: pypi
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install mcp-publisher
+        run: |
+          curl --fail --silent --show-error --location \
+            "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz" \
+            | tar xz mcp-publisher
+
+      - name: Log in with the workflow's GitHub identity
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish server.json
+        run: ./mcp-publisher publish
