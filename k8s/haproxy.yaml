@@ -1,0 +1,69 @@
+# The way into Flarepost from outside the cluster: HAProxy, which keeps each
+# session of an older client on the replica that holds it (see haproxy.cfg).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: haproxy
+spec:
+  # The table of sessions lives in this pod's memory. A production setup runs
+  # two and keeps their tables in step with a peers section.
+  replicas: 1
+  selector:
+    matchLabels:
+      app: haproxy
+  template:
+    metadata:
+      labels:
+        app: haproxy
+    spec:
+      securityContext:
+        # The official image runs as the user haproxy.
+        runAsNonRoot: true
+        runAsUser: 99
+        runAsGroup: 99
+      containers:
+        - name: haproxy
+          image: haproxy:3.4.9-alpine@sha256:6e95fb84d945cac83ce618e2223dee6ce2fca126f87c20e5186cd131c773d642
+          ports:
+            - containerPort: 8000
+          volumeMounts:
+            - name: config
+              mountPath: /usr/local/etc/haproxy
+              readOnly: true
+          readinessProbe:
+            tcpSocket:
+              port: 8000
+            periodSeconds: 2
+          livenessProbe:
+            tcpSocket:
+              port: 8000
+            periodSeconds: 10
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+      volumes:
+        - name: config
+          configMap:
+            name: haproxy-config
+---
+# NodePort 30800, which kind publishes on 127.0.0.1:8000: clients outside the
+# cluster use the same URL as before.
+apiVersion: v1
+kind: Service
+metadata:
+  name: haproxy
+spec:
+  type: NodePort
+  selector:
+    app: haproxy
+  ports:
+    - port: 8000
+      nodePort: 30800

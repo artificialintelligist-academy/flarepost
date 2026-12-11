@@ -4,7 +4,9 @@ kind: Deployment
 metadata:
   name: flarepost
 spec:
-  # Any replica can answer any request, because they all share PostgreSQL, Redis and the state key.
+  # Any replica can answer any request from a 2026-07-28 client, because they all
+  # share PostgreSQL, Redis and the state key. Older clients keep a session in one
+  # replica's memory, and HAProxy keeps sending them there.
   replicas: 3
   # Replace one pod at a time and keep the three serving while the new one gets ready.
   strategy:
@@ -102,15 +104,15 @@ spec:
             limits:
               memory: 256Mi
 ---
-# One address for every replica: NodePort 30800, which kind publishes on 127.0.0.1:8000.
+# Headless: no address of its own. Its DNS name lists every ready pod, which is
+# how HAProxy finds the replicas and knows which one it sends each request to.
 apiVersion: v1
 kind: Service
 metadata:
   name: flarepost
 spec:
-  type: NodePort
+  clusterIP: None
   selector:
     app: flarepost
   ports:
     - port: 8000
-      nodePort: 30800
