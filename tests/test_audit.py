@@ -11,6 +11,12 @@ from flarepost.logs import JsonFormatter
 
 GOOD = "a-valid-token"
 TOOL_CALL = {"authorization": f"Bearer {GOOD}", "mcp-method": "tools/call", "mcp-name": "resolve_incident"}
+# A client from before 2026-07-28: no Mcp-Method or Mcp-Name headers, and a session from its initialize.
+LEGACY = {
+    "authorization": f"Bearer {GOOD}",
+    "mcp-protocol-version": "2025-11-25",
+    "mcp-session-id": "b34dda93661040b4943a47b13b788fea",
+}
 # The example of SEP-414: a W3C traceparent, its trace id is the second part.
 TRACEPARENT = "00-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01"
 
@@ -25,8 +31,8 @@ class FakeVerifier:
         return access, None
 
 
-def tool_call(meta: dict | None = None) -> bytes:
-    params = {"name": "resolve_incident", "arguments": {"incident_id": 1}}
+def tool_call(meta: dict | None = None, name: str = "resolve_incident") -> bytes:
+    params = {"name": name, "arguments": {"incident_id": 1}}
     if meta is not None:
         params["_meta"] = meta
     return json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}).encode()
@@ -88,6 +94,27 @@ async def test_a_tool_call_records_who_called_which_tool(audit):
     assert "error.type" not in entry
     assert "trace_id" not in entry
     assert GOOD not in text
+
+
+@pytest.mark.anyio
+async def test_a_client_from_before_2026_07_28_is_recorded_from_its_body(audit):
+    await request(AuditLog(answering(200), FakeVerifier()), LEGACY, tool_call())
+
+    _, entry = audit()
+    assert entry["mcp.method.name"] == "tools/call"
+    assert entry["gen_ai.tool.name"] == "resolve_incident"
+    assert entry["mcp.protocol.version"] == "2025-11-25"
+    assert entry["mcp.session.id"] == "b34dda93661040b4943a47b13b788fea"
+    assert entry["user.id"] == "user-123"
+
+
+@pytest.mark.anyio
+async def test_the_line_names_the_tool_that_runs_not_the_one_the_headers_claim(audit):
+    headers = {**TOOL_CALL, "mcp-name": "list_incidents"}
+    await request(AuditLog(answering(200), FakeVerifier()), headers, tool_call())
+
+    _, entry = audit()
+    assert entry["gen_ai.tool.name"] == "resolve_incident"
 
 
 @pytest.mark.anyio
@@ -157,10 +184,13 @@ async def test_a_local_server_records_the_shared_token_without_its_value(audit):
 
 
 @pytest.mark.anyio
-async def test_client_headers_cannot_forge_lines_or_flood_the_log(audit):
-    headers = {**TOOL_CALL, "mcp-name": 'evil\n{"level": "INFO"}' + "x" * 1000}
-    await request(AuditLog(answering(200), FakeVerifier()), headers, tool_call())
+async def test_client_values_cannot_forge_lines_or_flood_the_log(audit):
+    evil = 'evil\n{"level": "INFO"}' + "x" * 1000
+    headers = {**LEGACY, "mcp-protocol-version": evil, "mcp-session-id": evil}
+    await request(AuditLog(answering(200), FakeVerifier()), headers, tool_call(name=evil))
 
     text, entry = audit()
     assert "\n" not in text
     assert len(entry["gen_ai.tool.name"]) == MAX_VALUE
+    assert len(entry["mcp.protocol.version"]) == MAX_VALUE
+    assert len(entry["mcp.session.id"]) == MAX_VALUE

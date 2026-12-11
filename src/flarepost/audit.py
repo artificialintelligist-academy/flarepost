@@ -6,6 +6,10 @@ so the server never checks a token or parses a body twice. When the request
 ends it writes one line: who called what, on which replica, how it ended, and
 the trace the client started, taken from _meta (SEP-414). Refused requests
 (401, 403, 413) are recorded too. Tokens and tool arguments never go into it.
+
+What was called comes from the JSON-RPC body, which clients of every protocol
+version send. Only 2026-07-28 clients repeat it in the Mcp-Method and Mcp-Name
+headers, so reading the headers would leave older clients' calls unnamed.
 Field names follow the OpenTelemetry semantic conventions for MCP where they exist.
 """
 
@@ -28,13 +32,13 @@ SHARED_TOKEN = "shared-token"
 # room and stops a client from making the server hold a huge body in memory.
 MAX_BODY = 1024 * 1024
 TOO_LARGE = b'{"error": "The request body is larger than 1 MiB."}'
-# Headers come from the client: cut them short so nobody can make the logs huge.
+# Values come from the client: cut them short so nobody can make the logs huge.
 MAX_VALUE = 200
-# The Mcp-Name header names the target of these methods (spec 2026-07-28).
+# The methods that act on a named target, the field that records it, and the param that names it.
 TARGETS = {
-    "tools/call": "gen_ai.tool.name",
-    "prompts/get": "gen_ai.prompt.name",
-    "resources/read": "mcp.resource.uri",
+    "tools/call": ("gen_ai.tool.name", "name"),
+    "prompts/get": ("gen_ai.prompt.name", "name"),
+    "resources/read": ("mcp.resource.uri", "uri"),
 }
 
 
@@ -107,13 +111,18 @@ class AuditLog:
             "http.response.status_code": status,
             "duration_ms": round((time.perf_counter() - started) * 1000, 1),
         }
-        method = _header(scope, b"mcp-method")
-        target = TARGETS.get(method)
-        name = _header(scope, b"mcp-name") if target else ""
+        method, target, name = _operation(message)
         if method:
             fields["mcp.method.name"] = method
         if name:
             fields[target] = name
+        version = _header(scope, b"mcp-protocol-version")
+        if version:
+            fields["mcp.protocol.version"] = version
+        # Only clients from before 2026-07-28 open a session; it shows which replica holds it.
+        session = _header(scope, b"mcp-session-id")
+        if session:
+            fields["mcp.session.id"] = session
         if token is not None:
             fields["user.id"] = token.subject
             fields["oauth.client_id"] = token.client_id
@@ -141,6 +150,20 @@ def _parse(body: bytes) -> dict | None:
     except ValueError:
         return None
     return message if isinstance(message, dict) else None
+
+
+def _operation(message: dict | None) -> tuple[str, str, str]:
+    """The JSON-RPC method, the field that records its target, and the target, all from the body."""
+    method = message.get("method") if message else None
+    if not isinstance(method, str):
+        return "", "", ""
+    method = method[:MAX_VALUE]
+    if method not in TARGETS:
+        return method, "", ""
+    target, param = TARGETS[method]
+    params = message.get("params")
+    name = params.get(param) if isinstance(params, dict) else None
+    return method, target, name[:MAX_VALUE] if isinstance(name, str) else ""
 
 
 def _trace_id(message: dict | None) -> str | None:
