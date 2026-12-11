@@ -1,0 +1,37 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.artificialintelligist-academy/flarepost",
+  "title": "Flarepost",
+  "description": "An MCP server for incident response: incidents, timelines, runbooks and Slack updates.",
+  "repository": {
+    "url": "https://github.com/artificialintelligist-academy/flarepost",
+    "source": "github"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "flarepost",
+      "version": "0.1.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "FLAREPOST_DB",
+          "description": "SQLite file path or postgresql:// URL. Defaults to ~/.flarepost/flarepost.db",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "FLAREPOST_SLACK_WEBHOOK_URL",
+          "description": "Slack incoming webhook for the Slack tools",
+          "isRequired": false,
+          "isSecret": true,
+          "format": "string"
+        }
+      ]
+    }
+  ]
+}

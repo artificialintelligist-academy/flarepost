@@ -1,10 +1,22 @@
 [project]
 name = "flarepost"
 version = "0.1.0"
-description = "Add your description here"
+description = "An MCP server for incident response: incidents, timelines, runbooks and Slack updates."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "Javier Blanco", email = "107069387+javierblancodev@users.noreply.github.com" }
+]
+keywords = ["mcp", "model-context-protocol", "incident-response", "on-call", "runbooks", "slack"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: System :: Monitoring",
 ]
 requires-python = ">=3.13"
 dependencies = [
@@ -20,6 +32,11 @@ dependencies = [
     "redis>=8.2.0",
     "uvicorn>=0.54.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/artificialintelligist-academy/flarepost"
+Repository = "https://github.com/artificialintelligist-academy/flarepost"
+Issues = "https://github.com/artificialintelligist-academy/flarepost/issues"
 
 [project.scripts]
 flarepost = "flarepost:main"
