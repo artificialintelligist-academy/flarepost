@@ -2,8 +2,9 @@
 
 import anyio
 import pytest
-from mcp import Client
+from mcp import Client, MCPError
 from mcp.types import ElicitResult
+from mcp_types import MISSING_REQUIRED_CLIENT_CAPABILITY
 
 from flarepost.integrations import slack
 from flarepost.server import mcp
@@ -72,13 +73,16 @@ async def test_the_user_sees_every_incident_and_can_say_no(sent: list[str]):
     assert sent == []
 
 
-async def test_without_elicitation_the_digest_posts_nothing(client: Client, sent: list[str]):
+async def test_a_client_that_cannot_ask_gets_the_spec_error_and_no_digest_is_posted(
+    client: Client, sent: list[str]
+):
     await create(client, "Card payments failing")
 
-    result = await client.call_tool("post_incident_digest", {})
+    with pytest.raises(MCPError) as refused:
+        await client.call_tool("post_incident_digest", {})
 
-    assert result.is_error
-    assert "cannot show one" in result.content[0].text
+    assert refused.value.error.code == MISSING_REQUIRED_CLIENT_CAPABILITY
+    assert "elicitation" in refused.value.error.data["requiredCapabilities"]
     assert sent == []
 
 

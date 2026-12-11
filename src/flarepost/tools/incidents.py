@@ -8,7 +8,7 @@ from typing import Annotated
 from mcp.server import MCPServer
 from mcp.server.mcpserver import AcceptedElicitation, CancelledElicitation, Context, Elicit, ElicitationResult, Resolve
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import ClientCapabilities, ElicitationCapability, ToolAnnotations
+from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field, create_model
 
 from flarepost import storage
@@ -20,7 +20,6 @@ from flarepost.scopes import INCIDENTS_READ, INCIDENTS_WRITE
 
 DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 100
-ELICITATION = ClientCapabilities(elicitation=ElicitationCapability())
 NO_ANSWER = (
     "The user was asked directly, in a dialog you do not see, and closed it without "
     "answering. Nothing was changed. Ask them in the conversation before trying again."
@@ -117,12 +116,17 @@ def list_incidents(
 async def ask_to_escalate(
     incident_id: int, ctx: Context, severity: Severity | None = None
 ) -> Escalation | Elicit[Escalation]:
-    """Resolver for update_incident. With MRTR it runs again on the retry, so it only reads."""
+    """Resolver for update_incident. With MRTR it runs again on the retry, so it only reads.
+
+    A flag the model could set would not protect anything: a poisoned runbook
+    could tell it to set it. Only a dialog the user answers counts. If the
+    client cannot show a form, the SDK answers -32021 naming the capability it
+    needs, as the spec requires, and the tool never runs.
+    """
     with closing(storage.connect()) as conn:
         current = _check_not_resolved(conn, incident_id)
     if not _is_escalation(current, severity):
         return Escalation(confirm=True)  # not an escalation to sev1, nothing to confirm
-    _require_elicitation(ctx, "Escalating to sev1")
     return Elicit(
         f'Escalate incident #{incident_id} "{current.title}" from {current.severity} '
         "to sev1? Sev1 means a full outage.",
@@ -175,10 +179,12 @@ async def update_incident(
 async def ask_for_resolution(
     incident_id: int, summary: str | None, ctx: Context
 ) -> Elicit[Resolution]:
-    """Resolver for resolve_incident. With MRTR it runs again on the retry, so it only reads."""
+    """Resolver for resolve_incident. With MRTR it runs again on the retry, so it only reads.
+
+    If the client cannot show a form, the SDK answers -32021 and nothing is resolved.
+    """
     with closing(storage.connect()) as conn:
         current = _check_not_resolved(conn, incident_id)
-    _require_elicitation(ctx, "Resolving an incident")
     return Elicit(
         f'Resolve incident #{incident_id} "{current.title}"? Check what fixed it: it goes into '
         "the timeline and the postmortem, and a resolved incident can no longer change.",
@@ -218,19 +224,6 @@ async def resolve_incident(
         resolved = storage.resolve_incident(conn, incident_id, text)
     await notify_incident_changed(ctx, incident_id)
     return ResolvedIncident(incident=resolved, resolved=True, resolution=text)
-
-
-def _require_elicitation(ctx: Context, action: str) -> None:
-    """Refuse when the user cannot be asked.
-
-    A flag the model could set would not protect anything: a poisoned runbook
-    could tell it to set it. Only a dialog the user answers counts.
-    """
-    if not ctx.session.check_client_capability(ELICITATION):
-        raise ToolError(
-            f"{action} needs the user's confirmation in a dialog, and this client cannot show one. "
-            "Nothing was changed. Tell the user to do it from a client that can ask them."
-        )
 
 
 def _resolution_form(proposal: str | None) -> type[Resolution]:
