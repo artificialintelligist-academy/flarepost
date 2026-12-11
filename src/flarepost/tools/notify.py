@@ -13,7 +13,7 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 from flarepost import storage
-from flarepost.domain import Digest, Incident, SlackPost, Status, StatusUpdateDraft
+from flarepost.domain import Digest, Incident, SlackPost, StatusUpdateDraft
 from flarepost.errors import incident_not_found
 from flarepost.integrations import slack
 from flarepost.resources.incidents import notify_timeline_changed
@@ -223,7 +223,7 @@ def discard_status_update(draft_id: DraftId) -> StatusUpdateDraft:
 def _pending() -> list[Incident]:
     """Every incident that is not resolved yet, oldest first: what the digest posts."""
     with closing(storage.connect()) as conn:
-        return [i for i in reversed(storage.list_incidents(conn)) if i.status is not Status.RESOLVED]
+        return storage.unresolved_incidents(conn)
 
 
 def _confirmed(answer: ElicitationResult[Publication]) -> bool:
