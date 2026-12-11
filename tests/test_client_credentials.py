@@ -53,7 +53,8 @@ def test_with_the_shared_token_the_monitor_uses_it(monitor_key, monkeypatch):
 
 @pytest.mark.anyio
 async def test_with_oauth_the_server_advertises_client_credentials():
-    flarepost = MCPServer("Flarepost", **server.oauth_options(JwtVerifier(CONFIG)))
+    verifier = JwtVerifier(CONFIG)
+    flarepost = MCPServer("Flarepost", extensions=server.extensions(verifier), **server.oauth_options(verifier))
 
     async with Client(flarepost) as client:
         assert CLIENT_CREDENTIALS in (client.server_capabilities.extensions or {})

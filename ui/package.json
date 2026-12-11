@@ -1,0 +1,21 @@
+{
+  "name": "flarepost-ui",
+  "private": true,
+  "type": "module",
+  "description": "The incident board, an MCP App built into one HTML file inside the Python package.",
+  "scripts": {
+    "build": "vite build"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "^2.0.0",
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "zod": "^4.2.0"
+  },
+  "devDependencies": {
+    "vite": "^8.4.2",
+    "vite-plugin-singlefile": "^2.3.4"
+  }
+}
